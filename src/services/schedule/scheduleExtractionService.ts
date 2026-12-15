@@ -20,6 +20,7 @@ import { normalizeClassValue } from '../../config/studentBatchConfig';
 import { getStudentBatchConfigFromDatabase } from '../batchConfigService';
 import { ai, safeParse, pickModel, AiError } from '../../ai';
 import { currentOrgId } from '../../core/tenancy/context';
+import { bookableRoomNumbers, getScheduleRooms } from '../../core/config/scheduleRooms';
 import { putTenantFile } from '../../core/storage/storageService';
 import {
   normalizeForMatch,
@@ -374,10 +375,15 @@ export async function extractScheduleFromImage(input: ScheduleExtractionInput) {
   //
   // Without it, extraction still runs: class, times, teacher, room and raw
   // text all come from the image. Only the batch is left for later.
-  const [batchConfig, teacherDocs] = await Promise.all([
+  const [batchConfig, teacherDocs, roomList] = await Promise.all([
     orgId ? getStudentBatchConfigFromDatabase() : Promise.resolve(null),
     User.find({ role: 'teacher' }).select('_id name').lean(),
+    getScheduleRooms(),
   ]);
+  // The institute's switched-on rooms, so "Harsh sir 12" reads as room 12
+  // once room 12 exists — and a number that is no room stays in the name.
+  const bookableRooms = bookableRoomNumbers(roomList.rooms);
+  const isBookableRoom = (n: number) => bookableRooms.has(n);
   const batchRules: BatchRules | null = batchConfig ? batchConfig.batchRules : null;
   const teacherList = teacherDocs.map((t: any) => ({ id: String(t._id), name: String(t.name || '') }));
 
@@ -478,7 +484,7 @@ export async function extractScheduleFromImage(input: ScheduleExtractionInput) {
     });
     if (!batchResolved(batchResolution.status)) uncertainFields.add('batch');
 
-    const split = splitCellText(opts.rawText);
+    const split = splitCellText(opts.rawText, isBookableRoom);
     const teacherRaw = split.teacherName.replace(/[\s,\-–—]*\d{1,2}\s*$/, '').trim();
     const roomNumber = split.roomNumber;
     const note = split.note;

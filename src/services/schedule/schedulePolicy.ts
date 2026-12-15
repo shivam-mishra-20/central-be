@@ -56,7 +56,12 @@ export interface SchedulePolicy {
   /** Booking a teacher who has an approved (non half-day) leave that day. */
   teacherOnApprovedLeave: RuleSeverity;
 
-  /** Physical rooms available to schedule into. */
+  /**
+   * Fallback only. The rooms a class can be booked into are the institute's
+   * own room list (core/config/scheduleRooms.ts, edited on the Schedule page),
+   * which every write path passes to `clampRoomNumber`. This range applies only
+   * to a caller that has no list to hand.
+   */
   roomNumberRange: { min: number; max: number };
 
   /** A row with neither teacherId nor teacherName — saved as TBA. */

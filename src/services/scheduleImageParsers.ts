@@ -85,7 +85,15 @@ export function matchTeacherName(
 // deterministic safety net: it runs regardless of whether the model itself
 // split the cell cleanly, so a model that dumps the whole cell into
 // "teacherName" still resolves correctly.
-export function splitCellText(rawCellText: string): { teacherName: string; roomNumber: number | null; note: string } {
+// `isRoom` decides which numbers count as rooms. It defaults to the original
+// 1–11; extraction passes the institute's room list so a room added on the
+// Schedule page (12, 13, …) is read as a room rather than left in the name.
+const DEFAULT_IS_ROOM = (n: number): boolean => n >= 1 && n <= 11;
+
+export function splitCellText(
+  rawCellText: string,
+  isRoom: (n: number) => boolean = DEFAULT_IS_ROOM
+): { teacherName: string; roomNumber: number | null; note: string } {
   let text = String(rawCellText || '')
     .replace(/[\r\n]+/g, ' ')
     .replace(/\\/g, ' ')
@@ -111,7 +119,7 @@ export function splitCellText(rawCellText: string): { teacherName: string; roomN
   const labelled = text.match(/\b(?:room|rm|r)\s*[-.:#]?\s*(\d{1,2})\b/i);
   if (labelled) {
     const n = Number(labelled[1]);
-    if (n >= 1 && n <= 11) {
+    if (isRoom(n)) {
       roomNumber = n;
       teacherName = text.replace(labelled[0], ' ').replace(/\s+/g, ' ').trim();
     }
@@ -121,7 +129,7 @@ export function splitCellText(rawCellText: string): { teacherName: string; roomN
     const roomMatch = teacherName.match(/^(.*?)[\s,\-–—]*?(\d{1,2})$/);
     if (roomMatch) {
       const n = Number(roomMatch[2]);
-      if (n >= 1 && n <= 11) {
+      if (isRoom(n)) {
         roomNumber = n;
         teacherName = roomMatch[1].trim();
       }

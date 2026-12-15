@@ -40,6 +40,16 @@ import {
   type TimeSlot,
 } from '../../core/config/timeSlots';
 import { getOrgConfiguration } from '../../core/config/orgConfig';
+import {
+  type ScheduleRoom,
+  bookableRoomNumbers,
+  getScheduleRooms,
+  planRoomListSave,
+  roomLabel,
+  saveScheduleRooms,
+} from '../../core/config/scheduleRooms';
+import { loadRoomOccupancy } from '../../services/schedule/roomOccupancy';
+import { logAudit } from '../../utils/logger';
 import { putTenantFile } from '../../core/storage/storageService';
 import { INSTITUTE_ACCOUNT_CLAUSE } from '../../utils/instituteAudience';
 import { loadStaffAvailability, resolveAvailabilityDate } from '../../services/schedule/staffAvailability';
@@ -401,6 +411,7 @@ async function checkScheduleConflict(
   // everything below — the slot table is no longer a module global.
   const { combined: slots } = await timeSlotsForOrg();
 
+  const { rooms: roomList } = await getScheduleRooms();
   const candidate: ScheduleSession = {
     classLevel: String(input.classLevel ?? ''),
     batch: input.batch,
@@ -408,6 +419,7 @@ async function checkScheduleConflict(
     startTimeSlot: input.startTimeSlot,
     endTimeSlot: resolveEndTimeSlot(slots, input.startTimeSlot, input.endTimeSlot),
     roomNumber: Number.isFinite(Number(input.roomNumber)) ? Number(input.roomNumber) : null,
+    roomName: roomLabel(roomList, input.roomNumber),
     teacherId: input.teacherId ? String(input.teacherId) : undefined,
     teacherName: input.teacherName,
   };
@@ -839,22 +851,106 @@ router.get('/teachers', authMiddleware, async (req: Request, res: Response) => {
 });
 
 /**
- * The organization's rooms.
+ * The rooms classes can be scheduled into — see core/config/scheduleRooms.ts.
  *
- * Was a hardcoded 1–11 — Abhigyan's rooms, expressed as a loop. It now reads
- * the configured rooms, which fall back to exactly that list for an
- * organization that has configured none, so Abhigyan's response is unchanged
- * while an institute with halls and labs gets its own.
+ * Each room has a PERMANENT `number` (what `Schedule.roomNumber` stores) and an
+ * editable `name`. Until an admin saves a list this is the configured rooms
+ * numbered 1..n — for Abhigyan, "Room 1".."Room 11" as numbers 1..11, which is
+ * what every existing class points at.
  *
- * `number` is retained and remains the 1-based position, because the Schedule
- * schema stores `roomNumber` as a number and every consumer of it expects one.
+ * Switched-off rooms are included (`active: false`) so an old class can still
+ * be labelled; pickers offer only active ones. `?usage=1` adds `classCount`,
+ * the number of live classes booked into each room, for the Manage Rooms screen.
  */
-router.get('/rooms', authMiddleware, async (_req: Request, res: Response) => {
+router.get('/rooms', authMiddleware, async (req: Request, res: Response) => {
   try {
-    const configuration = await getOrgConfiguration();
-    res.json(configuration.rooms.map((room, index) => ({ number: index + 1, name: room.name })));
+    const list = await getScheduleRooms();
+    let counts = new Map<number, number>();
+    if (req.query.usage === '1' && (await staffHolds(req, 'schedule.manage', 'classes.manage'))) {
+      counts = await liveClassCountsByRoom(list.rooms.map((room) => room.number));
+    }
+    res.json(
+      list.rooms.map((room) => ({
+        ...room,
+        ...(req.query.usage === '1' ? { classCount: counts.get(room.number) ?? 0 } : {}),
+      })),
+    );
   } catch (error: any) {
     res.status(500).json({ error: error.message });
+  }
+});
+
+/** Live (active) classes per room number, scoped to this organization. */
+async function liveClassCountsByRoom(numbers: number[]): Promise<Map<number, number>> {
+  if (!numbers.length) return new Map();
+  const rows = (await Schedule.aggregate([
+    { $match: { ...tenantScope(), isActive: true, roomNumber: { $in: numbers } } },
+    { $group: { _id: '$roomNumber', count: { $sum: 1 } } },
+  ])) as { _id: number; count: number }[];
+  return new Map(rows.map((row) => [Number(row._id), row.count]));
+}
+
+/**
+ * Save the room list: rename, add, switch off, reorder, or remove.
+ *
+ * Body: `{ rooms: [{ number?, name, capacity?, active? }] }` in display order.
+ * A row without `number` is a new room and takes the next unused number. A
+ * room that still has live classes cannot be removed — the response says which
+ * and how many, so the admin can switch it off or move those classes first.
+ */
+router.put('/rooms', authMiddleware, invalidateCacheOn(['schedule']), async (req: Request, res: Response) => {
+  try {
+    if (!(await staffHolds(req, 'schedule.manage', 'classes.manage'))) {
+      return res.status(403).json({ error: 'Only admins can change rooms' });
+    }
+
+    const current = await getScheduleRooms();
+    const plan = planRoomListSave(current, req.body?.rooms);
+    if (plan.ok === false) return res.status(400).json({ error: plan.error });
+
+    if (plan.removed.length) {
+      const counts = await liveClassCountsByRoom(plan.removed);
+      const blocked = plan.removed.filter((number) => (counts.get(number) ?? 0) > 0);
+      if (blocked.length) {
+        const detail = blocked
+          .map((number) => `${roomLabel(current.rooms, number)} (${counts.get(number)} class${counts.get(number) === 1 ? '' : 'es'})`)
+          .join(', ');
+        return res.status(409).json({
+          error: `Can't remove ${detail} — classes are still booked there. Switch the room off instead, or move those classes first.`,
+          inUse: blocked.map((number) => ({ number, classCount: counts.get(number) })),
+        });
+      }
+    }
+
+    const saved = await saveScheduleRooms(plan, (req as any).user?.id);
+    await logAudit((req as any).user?.id, 'schedule.rooms.update', 'schedule-rooms', {
+      added: plan.added,
+      removed: plan.removed,
+      total: saved.rooms.length,
+      active: saved.rooms.filter((room) => room.active).length,
+    });
+    res.json(saved.rooms);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Room occupancy for one date: every room, and every class sitting in it.
+ *
+ * Same session rules as the staffroom view (weekly classes inside their
+ * validity window, plus that date's custom classes). The grid itself —
+ * occupied / vacant per time slot — is drawn by the client against whichever
+ * slot set the admin is viewing, so this stays one small, slot-agnostic payload.
+ */
+router.get('/room-occupancy', authMiddleware, requireRole('teacher', 'admin'), async (req: Request, res: Response) => {
+  try {
+    const day = resolveAvailabilityDate(req.query.date);
+    if (!day) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+    res.json(await loadRoomOccupancy(day));
+  } catch (error: any) {
+    console.error('Error building room occupancy:', error);
+    res.status(500).json({ error: 'Could not load room occupancy' });
   }
 });
 
@@ -1072,7 +1168,7 @@ router.get('/institute-view', authMiddleware, async (req: Request, res: Response
       .lean();
     
     // Combine and format all schedules
-    const allSchedules = [...regularSchedules, ...customSchedules].map(formatScheduleResponse);
+    const allSchedules = [...regularSchedules, ...customSchedules].map(await scheduleFormatter());
     
     res.json(allSchedules);
   } catch (error: any) {
@@ -1254,10 +1350,11 @@ router.get('/live', authMiddleware, cacheMiddleware({ ttl: 60, keyFn: (req) => `
     
     console.log(`[Schedule Live] Found ${todayRegular.length} regular + ${customSchedules.length} custom schedules`);
     
+    const format = await scheduleFormatter();
     res.json({
-      currentClass: currentClass ? formatScheduleResponse(currentClass) : null,
-      nextClass: nextClass ? formatScheduleResponse(nextClass) : null,
-      todaySchedule: allSchedules.map(formatScheduleResponse),
+      currentClass: currentClass ? format(currentClass) : null,
+      nextClass: nextClass ? format(nextClass) : null,
+      todaySchedule: allSchedules.map(format),
       currentTime: today.toISOString(),
       dayOfWeek,
       currentSlot,
@@ -1274,7 +1371,13 @@ router.get('/live', authMiddleware, cacheMiddleware({ ttl: 60, keyFn: (req) => `
   }
 });
 
-function formatScheduleResponse(schedule: any) {
+/** `formatScheduleResponse` bound to this organization's room names, for `.map()`. */
+async function scheduleFormatter(): Promise<(schedule: any) => ReturnType<typeof formatScheduleResponse>> {
+  const { rooms } = await getScheduleRooms();
+  return (schedule: any) => formatScheduleResponse(schedule, rooms);
+}
+
+function formatScheduleResponse(schedule: any, rooms: ScheduleRoom[] = []) {
   // Calculate status
   let status = 'upcoming';
   const now = new Date();
@@ -1304,6 +1407,10 @@ function formatScheduleResponse(schedule: any) {
     startTimeSlot: startTime,
     endTimeSlot: endTime,
     roomNumber: schedule.roomNumber,
+    // The room's current name ("Physics Lab", or "Room 4" by default). Clients
+    // should show this rather than building "Room <number>" themselves, so a
+    // renamed room reads the same everywhere.
+    roomName: roomLabel(rooms, schedule.roomNumber),
     classLevel: schedule.classLevel,
     batch: normalizeBatchName(schedule.batch),
     batches,
@@ -1433,7 +1540,7 @@ router.get('/day-view', authMiddleware, async (req: Request, res: Response) => {
     
     console.log(`[Day View] Found ${regularSchedules.length} regular + ${customSchedules.length} custom schedules`);
     
-    res.json(allSchedules.map(formatScheduleResponse));
+    res.json(allSchedules.map(await scheduleFormatter()));
   } catch (error: any) {
     console.error('Error in day-view:', error);
     res.status(500).json({ error: error.message });
@@ -1507,7 +1614,7 @@ router.get('/', authMiddleware, async (req: Request, res: Response) => {
       .populate('teacherId', 'name')
       .sort({ dayOfWeek: 1, startTimeSlot: 1 });
     
-    res.json(schedules.map(formatScheduleResponse));
+    res.json(schedules.map(await scheduleFormatter()));
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -1582,7 +1689,7 @@ router.get('/day-view', authMiddleware, async (req: Request, res: Response) => {
       date: { $gte: startOfDay, $lte: endOfDay }
     }).sort({ startTimeSlot: 1 });
     
-    res.json([...regularSchedules, ...customSchedules].map(formatScheduleResponse));
+    res.json([...regularSchedules, ...customSchedules].map(await scheduleFormatter()));
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -1620,7 +1727,7 @@ router.get('/institute-view', authMiddleware, async (req: Request, res: Response
       date: { $gte: startOfDay, $lte: endOfDay }
     }).sort({ startTimeSlot: 1, classLevel: 1, batch: 1 });
 
-    res.json([...regularSchedules, ...customSchedules].map(formatScheduleResponse));
+    res.json([...regularSchedules, ...customSchedules].map(await scheduleFormatter()));
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -1637,6 +1744,15 @@ router.post('/', authMiddleware, invalidateCacheOn(['schedule']), async (req: Re
     const { teacherId, batches: rawBatches, ...scheduleData } = req.body;
     const normalizedBatches = normalizeBatchList(rawBatches, scheduleData.batch);
     const primaryBatch = normalizedBatches[0] || '';
+
+    // The room must be one of the institute's switched-on rooms. This used to
+    // be left to the schema's `max: 11`, which is what made room 12 impossible.
+    const { rooms: roomList } = await getScheduleRooms();
+    const roomNumber = clampRoomNumber(scheduleData.roomNumber, bookableRoomNumbers(roomList));
+    if (roomNumber === null) {
+      return res.status(400).json({ error: 'Choose a room from the room list — this one is missing, unknown or switched off.' });
+    }
+    scheduleData.roomNumber = roomNumber;
     
     // Get teacher name for denormalization (try MongoDB first, then Firebase)
     let teacherName = '';
@@ -1690,6 +1806,7 @@ router.post('/', authMiddleware, invalidateCacheOn(['schedule']), async (req: Re
         startTimeSlot: scheduleData.startTimeSlot,
         endTimeSlot: resolveEndTimeSlot(slots, scheduleData.startTimeSlot, scheduleData.endTimeSlot),
         roomNumber: Number.isFinite(Number(scheduleData.roomNumber)) ? Number(scheduleData.roomNumber) : null,
+        roomName: roomLabel(roomList, scheduleData.roomNumber),
         teacherId: teacherId ? String(teacherId) : undefined,
         teacherName,
       };
@@ -1726,9 +1843,10 @@ router.post('/', authMiddleware, invalidateCacheOn(['schedule']), async (req: Re
     const timeLabel = labelSlots.find(t => t.start === scheduleData.startTimeSlot)?.label || scheduleData.startTimeSlot;
     
     const notificationTitle = `New Class: ${schedule.subject}`;
+    const roomText = roomLabel(roomList, schedule.roomNumber);
     const notificationBody = schedule.scheduleType === 'regular'
-      ? `${schedule.subject} class scheduled every ${dayName} at ${timeLabel} in Room ${schedule.roomNumber}`
-      : `${schedule.subject} class on ${new Date(schedule.date!).toLocaleDateString()} at ${timeLabel} in Room ${schedule.roomNumber}`;
+      ? `${schedule.subject} class scheduled every ${dayName} at ${timeLabel} in ${roomText}`
+      : `${schedule.subject} class on ${new Date(schedule.date!).toLocaleDateString()} at ${timeLabel} in ${roomText}`;
     
     // Notify students
     notifyScheduleAudienceByBatches(
@@ -1780,6 +1898,18 @@ router.put('/:scheduleId', authMiddleware, invalidateCacheOn(['schedule']), asyn
     const existing = await Schedule.findOne({ _id: req.params.scheduleId, ...tenantScope() });
     if (!existing) {
       return res.status(404).json({ error: 'Schedule not found' });
+    }
+
+    // A changed room must be a switched-on room; the room the class is ALREADY
+    // in stays allowed, so editing a class's time does not fail just because
+    // its room has since been switched off.
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'roomNumber')) {
+      const { rooms: roomList } = await getScheduleRooms();
+      const roomNumber = clampRoomNumber(updateData.roomNumber, bookableRoomNumbers(roomList, existing.roomNumber));
+      if (roomNumber === null) {
+        return res.status(400).json({ error: 'Choose a room from the room list — this one is missing, unknown or switched off.' });
+      }
+      updateData.roomNumber = roomNumber;
     }
 
     const effectiveStart = updateData.startTimeSlot || existing.startTimeSlot;
@@ -2189,9 +2319,14 @@ type BulkValidationIssue = ValidationIssue;
  */
 async function validateBulkEntries(
   date: unknown,
-  entries: unknown
+  entries: unknown,
+  bookable?: ReadonlySet<number>
 ): Promise<{ valid: boolean; issues: BulkValidationIssue[] }> {
   const issues: BulkValidationIssue[] = [];
+  // The institute's switched-on rooms — the same set the commit uses — and
+  // their names, so a clash reads "Hall A is already used…".
+  const roomList = (await getScheduleRooms()).rooms;
+  const rooms = bookable ?? bookableRoomNumbers(roomList);
   const dateStr = typeof date === 'string' ? date : '';
 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
@@ -2209,7 +2344,8 @@ async function validateBulkEntries(
     batches: Array.isArray(entry?.batches) ? entry.batches : undefined,
     startTimeSlot: isValidTimeString(entry?.startTimeSlot) ? entry.startTimeSlot : '',
     endTimeSlot: isValidTimeString(entry?.endTimeSlot) ? entry.endTimeSlot : '',
-    roomNumber: clampRoomNumber(entry?.roomNumber),
+    roomNumber: clampRoomNumber(entry?.roomNumber, rooms),
+    roomName: roomLabel(roomList, entry?.roomNumber),
     teacherId: entry?.teacherId || undefined,
     teacherName: entry?.teacherName || undefined,
     needsReview: !!entry?.needsReview,
@@ -2267,7 +2403,10 @@ router.post('/bulk', authMiddleware, requireStaffPermission('schedule.manage', '
     const user = (req as any).user;
     const { date, entries } = req.body || {};
 
-    const validation = await validateBulkEntries(date, entries);
+    // Resolved once and handed to both the check and the write, so the rooms
+    // validated are exactly the rooms saved.
+    const bookable = bookableRoomNumbers((await getScheduleRooms()).rooms);
+    const validation = await validateBulkEntries(date, entries, bookable);
     if (!validation.valid) {
       return res.status(400).json({ error: 'Validation failed', issues: validation.issues });
     }
@@ -2298,7 +2437,7 @@ router.post('/bulk', authMiddleware, requireStaffPermission('schedule.manage', '
       startTimeSlot: entry.startTimeSlot,
       endTimeSlot: entry.endTimeSlot,
       // Non-null: validateBulkEntries already rejected any entry with an invalid room above.
-      roomNumber: clampRoomNumber(entry.roomNumber) as number,
+      roomNumber: clampRoomNumber(entry.roomNumber, bookable) as number,
       teacherId: entry.teacherId || undefined,
       teacherName: entry.teacherName || undefined,
       createdBy: user.id,
