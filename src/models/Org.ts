@@ -334,6 +334,14 @@ export interface IOrg extends Document {
    */
   subscriptionRequired?: boolean;
   /**
+   * 'standard': its teachers start without deleting or importing students and
+   * without managing teacher accounts. Set when the platform creates the
+   * organization. Absent on older ones, whose teachers keep the wider legacy
+   * list until their administrator has been told. Never defaulted in the
+   * schema, for the same reason as subscriptionRequired.
+   */
+  teacherPermissions?: 'standard';
+  /**
    * The organization as the BUYER on its invoices: legal name, GSTIN, billing
    * address and GST state code. Entered by the organization's admins (it is
    * their own data) or by platform staff; copied onto an invoice when it is
@@ -507,6 +515,7 @@ const orgSchema = new Schema<IOrg>(
     domains: [{ type: String, lowercase: true, trim: true }],
     isPlatformOwned: { type: Boolean, default: false },
     subscriptionRequired: { type: Boolean },
+    teacherPermissions: { type: String, enum: ['standard'] },
     billing: {
       type: {
         legalName: String,

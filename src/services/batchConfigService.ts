@@ -32,7 +32,9 @@ import { currentOrgId } from '../core/tenancy/context';
 import { serviceRealm } from '../core/realm/realm';
 import {
   getOrgConfiguration,
+  matchClassLevel,
   resolveClassKey,
+  storedClassValue,
   type ResolvedClassLevel,
 } from '../core/config/orgConfig';
 import { getOrgPolicy } from '../core/config/policy';
@@ -177,6 +179,51 @@ export function matchBatchName(
   );
 
   return byCaseInsensitive || null;
+}
+
+/** Why a student cannot be placed there. The message is meant for the person filling the form. */
+export class PlacementError extends Error {
+  constructor(
+    readonly code: 'CLASS_UNKNOWN' | 'BATCH_NOT_IN_CLASS',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Where a student is placed: their class, and their batch when the class has
+ * any. Throws a PlacementError.
+ *
+ * Classes are the organization's own. Without any configured (always, in the
+ * existing system) they are 7–12, with the spellings and messages that has
+ * always had — see matchClassLevel.
+ */
+export async function resolveStudentClassAndBatch(
+  classLevelInput?: string,
+  batchInput?: string,
+): Promise<{ classLevel: string; batch: string }> {
+  const configuration = await getOrgConfiguration();
+  const level = matchClassLevel(classLevelInput, configuration);
+  if (!level) {
+    throw new PlacementError(
+      'CLASS_UNKNOWN',
+      configuration.usingDefaults.classLevels
+        ? 'Student class must be between 7 and 12'
+        : `Choose one of your institute's classes: ${configuration.classLevels.map((l) => l.label).join(', ')}`,
+    );
+  }
+
+  const classLevel = storedClassValue(level);
+  const config = await getStudentBatchConfigFromDatabase();
+  const allowedBatches = config.batchRules[level.key] || [];
+  if (allowedBatches.length === 0) return { classLevel, batch: '' };
+
+  const matchedBatch = matchBatchName(batchInput, allowedBatches);
+  if (!matchedBatch) {
+    throw new PlacementError('BATCH_NOT_IN_CLASS', `Invalid batch for ${level.label}. Allowed: ${allowedBatches.join(', ')}`);
+  }
+  return { classLevel, batch: matchedBatch };
 }
 
 export async function getStudentBatchConfigFromDatabase(): Promise<StudentBatchConfigResponse> {

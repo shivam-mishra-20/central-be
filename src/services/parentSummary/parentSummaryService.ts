@@ -287,6 +287,8 @@ export async function runWeeklyForOrg(orgId: string, opts: { deliver: boolean; w
       await generateSummary({ orgId, parentId: String(l.parentId), studentId: String(l.studentId), weekStart: opts.weekStart, deliver: opts.deliver });
       created += 1;
     } catch (err) {
+      // An archived student's link stays verified; there is just nothing to send.
+      if ((err as { code?: string }).code === 'WARD_NOT_VERIFIED') continue;
       console.error(`[parent-summary] ${orgId} link ${l._id}:`, (err as Error).message);
     }
   }

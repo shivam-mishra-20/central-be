@@ -2,6 +2,7 @@ import rateLimit from 'express-rate-limit';
 import type { Request } from 'express';
 import RedisStore from 'rate-limit-redis';
 import { isRedisEnabled, redisClient } from '../config/redis';
+import { serviceRealm } from '../core/realm/realm';
 
 const envNumber = (name: string, fallback: number): number => {
   const raw = process.env[name];
@@ -114,6 +115,46 @@ export const authLimiter = rateLimit({
   skipSuccessfulRequests: true, // Don't count successful logins
   keyGenerator: accountKey,
   validate: false, // custom keyGenerator (ip+email) — suppress IPv6 keygen warning
+});
+
+/**
+ * Creating, editing, approving and inviting accounts on the platform, where a
+ * refused email may belong to another institute. Only REFUSED emails and codes
+ * count (core/accounts/uniqueness marks them), so entering a long list of
+ * students is never slowed down; testing a list of addresses is.
+ */
+export const accountKeyProbeLimiter = rateLimit({
+  windowMs: envNumber('ACCOUNT_KEY_PROBE_WINDOW_MS', 15 * 60 * 1000),
+  max: envNumber('ACCOUNT_KEY_PROBE_MAX', 30),
+  message: {
+    message: 'Too many emails or codes were refused. Please wait a few minutes and try again.',
+    code: 'TOO_MANY_CONFLICTS',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: createRedisStore('rl:account-key:'),
+  passOnStoreError: true,
+  keyGenerator: userOrIpKey,
+  validate: false,
+  skip: () => serviceRealm() !== 'platform',
+  skipSuccessfulRequests: true,
+  requestWasSuccessful: (_req, res) => !res.locals.accountKeyRefused,
+});
+
+/**
+ * Downloading the student list: everyone's contact details in one file. Enough
+ * for an office exporting class by class; not for a script.
+ */
+export const studentExportLimiter = rateLimit({
+  windowMs: envNumber('STUDENT_EXPORT_WINDOW_MS', 60 * 60 * 1000),
+  max: envNumber('STUDENT_EXPORT_MAX', 20),
+  message: { message: 'You have exported the student list many times. Please try again later.', code: 'TOO_MANY_EXPORTS' },
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: createRedisStore('rl:student-export:'),
+  passOnStoreError: true,
+  keyGenerator: userOrIpKey,
+  validate: false,
 });
 
 /**

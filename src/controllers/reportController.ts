@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import Attempt from '../models/Attempt';
 import Exam from '../models/Exam';
+import { csvLine } from '../core/export/table';
 
 export const attendanceReport = async (req: Request, res: Response) => {
   const { examId } = req.params;
@@ -24,11 +25,6 @@ export const resultsCsv = async (req: Request, res: Response) => {
   const attempts = await Attempt.find({ examId })
     .populate('userId', 'name email classLevel batch profileImage')
     .sort({ rankInTest: 1, totalScore: -1 });
-
-  const esc = (v: unknown) => {
-    const s = String(v ?? '');
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
 
   const rows = [
     ['rank', 'name', 'email', 'class', 'batch', 'status', 'published', 'totalScore', 'maxScore', 'percentage', 'submittedAt'],
@@ -55,7 +51,7 @@ export const resultsCsv = async (req: Request, res: Response) => {
       a.submittedAt ? a.submittedAt.toISOString() : '',
     ]);
   }
-  const csv = rows.map((r) => r.map(esc).join(',')).join('\n');
+  const csv = rows.map(csvLine).join('\n');
   res.setHeader('Content-Type', 'text/csv');
   res.setHeader('Content-Disposition', `attachment; filename=exam-${exam._id}-results.csv`);
   res.send(csv);

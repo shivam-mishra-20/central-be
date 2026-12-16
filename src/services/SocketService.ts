@@ -2,7 +2,9 @@ import { Server as HttpServer } from 'http';
 import mongoose from 'mongoose';
 import { currentOrgId, runWithTenant, withoutTenantScope } from '../core/tenancy';
 import { Server, Socket } from 'socket.io';
-import jwt from 'jsonwebtoken';
+import { verifyJwt } from '../core/auth/tokens';
+import { platformSessionRefusal } from '../core/auth/platformSessionPolicy';
+import { serviceRealm } from '../core/realm/realm';
 import { credentialRefusal, effectiveLegacyRole, principalOf } from '../middlewares/authMiddleware';
 import { resolveUserPermissions } from '../core/rbac/resolve';
 import { canAccessDoubt, type DoubtViewerRole } from './doubtService';
@@ -50,15 +52,17 @@ interface SocketPrincipal {
  * inside a socket event, so class rooms were not per-organization at all.
  */
 export async function socketPrincipal(token: string): Promise<SocketPrincipal | null> {
-  let decoded: { id?: string; aud?: string; tv?: unknown };
+  let decoded: { id?: string; aud?: string; iss?: string; iat?: number; exp?: number; tv?: unknown };
   try {
-    decoded = jwt.verify(token, process.env.JWT_SECRET as string) as typeof decoded;
+    decoded = verifyJwt<typeof decoded>(token, process.env.JWT_SECRET as string);
   } catch {
     return null;
   }
   if (!decoded.id || (decoded.aud && decoded.aud !== 'tenant' && decoded.aud !== 'legacy')) return null;
+  // The same SaaS session policy as every HTTP route (Phase 2.1, F1).
+  if (serviceRealm() === 'platform' && platformSessionRefusal(decoded)) return null;
   const user = (await withoutTenantScope('socket:principal', async () =>
-    User.findById(decoded.id).select('role status orgId accountType tokenVersion roleIds').lean(),
+    User.findById(decoded.id).select('role status orgId accountType tokenVersion roleIds archivedAt').lean(),
   )) as Record<string, unknown> | null;
   if (!user || credentialRefusal(decoded, user)) return null;
   const principal = principalOf(user as never);
@@ -362,6 +366,15 @@ class SocketService {
    */
   public getConnectionCount(): number {
     return this.connectionCount;
+  }
+
+  /**
+   * Close every connection of these users. A socket is checked only when it
+   * connects, so one opened before an account was closed would otherwise stay.
+   */
+  public disconnectUsers(userIds: string[]): void {
+    if (!this.io || !userIds.length) return;
+    this.io.in(userIds.map((id) => `user:${id}`)).disconnectSockets(true);
   }
 
   /**

@@ -58,6 +58,25 @@ export interface ILearnerProfile {
   onboardingCompletedAt?: Date;
 }
 
+/** Why a student left. Set when they are archived, removed when they are restored. */
+export const STUDENT_LEFT_STATUSES = ['inactive', 'alumni', 'transferred'] as const;
+export type StudentLeftStatus = (typeof STUDENT_LEFT_STATUSES)[number];
+export const GENDERS = ['female', 'male', 'other', 'undisclosed'] as const;
+export type Gender = (typeof GENDERS)[number];
+
+/**
+ * How to reach a student's family, as the institute recorded it. A contact, not
+ * an account: what a parent may see is decided by GuardianLink alone. Only staff
+ * write it, which is why a parent's phone is checked against it (core/guardians).
+ */
+export interface IGuardianContact {
+  name: string;
+  relation?: string;
+  phone: string;
+  email?: string;
+  isPrimary: boolean;
+}
+
 export interface IUser extends Document {
   name: string;
   email: string;
@@ -91,6 +110,20 @@ export interface IUser extends Document {
   classLevel?: string;
   batch?: string;
   authProvider?: 'local' | 'firebase';
+  // ── Student records on the platform (core/students). Absent everywhere else. ──
+  /**
+   * Set while a student is archived: no sign-in, no seat, in no class list or
+   * audience — and nothing deleted. This one field decides all of it;
+   * `studentStatus` only says why.
+   */
+  archivedAt?: Date | null;
+  archivedBy?: string;
+  studentStatus?: StudentLeftStatus;
+  /** The academic year of the current class and batch. */
+  academicYearId?: mongoose.Types.ObjectId;
+  dateOfBirth?: Date;
+  gender?: Gender;
+  guardians?: IGuardianContact[];
   // Password reset
   passwordResetToken?: string;
   passwordResetExpires?: Date;
@@ -160,7 +193,8 @@ const userSchema = new Schema<IUser>({
   // something any client needs to see.
   registrationId: { type: Schema.Types.ObjectId, index: true, sparse: true },
   phone: { type: String },
-  empCode: { type: String, unique: true, sparse: true, index: true },
+  // Unique within an organization — see USER_CODE_INDEX below.
+  empCode: { type: String },
   bio: { type: String },
   pushToken: { type: String },
   board: { type: String, enum: ['CBSE', 'ICSE', 'GSEB', 'IB', 'IGCSE', 'Other'], index: true },
@@ -171,6 +205,29 @@ const userSchema = new Schema<IUser>({
   classLevel: { type: String, index: true },
   batch: { type: String, index: true },
   authProvider: { type: String, enum: ['local', 'firebase'], default: 'local' },
+  // No defaults: an account that has none of these reads exactly as before.
+  archivedAt: { type: Date },
+  archivedBy: { type: String, select: false },
+  studentStatus: { type: String, enum: STUDENT_LEFT_STATUSES },
+  academicYearId: { type: Schema.Types.ObjectId, ref: 'AcademicYear' },
+  // Personal details are loaded only by code that asks for them by name, so the
+  // many places that return a whole account cannot start returning these.
+  dateOfBirth: { type: Date, select: false },
+  gender: { type: String, enum: GENDERS, select: false },
+  guardians: {
+    type: [
+      {
+        _id: false,
+        name: { type: String, required: true },
+        relation: { type: String },
+        phone: { type: String, required: true },
+        email: { type: String },
+        isPrimary: { type: Boolean, default: false },
+      },
+    ],
+    default: undefined,
+    select: false,
+  },
   passwordResetToken: { type: String },
   passwordResetExpires: { type: Date },
   inviteTokenHash: { type: String, index: { sparse: true } },
@@ -208,6 +265,12 @@ userSchema.pre('save', async function (next) {
   const user = this as unknown as IUser;
   if (!this.isModified('password')) return next();
   user.password = await bcrypt.hash(user.password, 10);
+  // However the password was set, an invitation to set it is now over: its link
+  // must not be able to replace the one its holder has chosen.
+  if (!this.isNew && user.inviteTokenHash) {
+    user.inviteTokenHash = undefined;
+    user.inviteExpiresAt = undefined;
+  }
   next();
 });
 
@@ -235,5 +298,37 @@ userSchema.methods.comparePassword = function (password: string): Promise<boolea
  * concern rather than a code one.
  */
 userSchema.index({ orgId: 1, email: 1 }, { unique: true, sparse: true });
+
+/**
+ * Student and employee codes are unique WITHIN an organization.
+ *
+ * ── Why this is not `userSchema.index(…)` ───────────────────────────────────
+ * Mongoose builds every declared index when the platform starts, so declaring
+ * it would migrate the live platform database as a side effect of a deploy. It
+ * is built by scripts/student-code-index.ts instead: a deliberate, checked step,
+ * which then drops the old platform-wide `empCode_1`. Until that has run the old
+ * index still stands and is simply the stricter of the two.
+ *
+ * ── And why `empCode_1` is no longer declared ───────────────────────────────
+ * The next start would build it again, and one institute's "S-101" would once
+ * more block every other institute's. The existing system's database is never
+ * indexed from here: it keeps the `empCode_1` it has, which for a single
+ * institute is the same rule.
+ */
+export const USER_CODE_INDEX = {
+  key: { orgId: 1, empCode: 1 },
+  name: 'orgId_1_empCode_1',
+  unique: true,
+  partialFilterExpression: { empCode: { $exists: true } },
+} as const;
+
+/**
+ * An institute's student list, filtered by class and batch. Built by
+ * scripts/student-indexes.ts, not declared, for the same reason as above.
+ */
+export const STUDENT_LIST_INDEX = {
+  key: { orgId: 1, role: 1, archivedAt: 1, classLevel: 1, batch: 1, name: 1 },
+  name: 'student_list',
+} as const;
 
 export default mongoose.model<IUser>('User', userSchema);

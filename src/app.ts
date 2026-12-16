@@ -12,6 +12,7 @@ import userRoutes from './routes/api/userRoutes';
 import parentRoutes from './routes/api/parentRoutes';
 import guardianLinkRoutes from './routes/api/guardianLinkRoutes';
 import orgAdminRoutes from './routes/api/orgAdminRoutes';
+import { academicYearRoutes, studentRoutes } from './routes/api/studentRoutes';
 import testRoutes from './routes/api/testRoutes';
 import examRoutes from './routes/api/examRoutes';
 import attemptRoutes from './routes/api/attemptRoutes';
@@ -378,6 +379,12 @@ const MODULE_GATED_ROUTES: [string, string][] = [
   ['/api/doubt-tutor', 'doubts'],
   ['/api/explanations', 'questionBank'],
   ['/api/insights', 'results'],
+  // Admissions and the lead desk it shares with AGTS: status, notes and
+  // follow-ups on a family are /api/agts/admin/leads/*, and an AGTS sign-up
+  // creates one. Off for every institute until it is turned on (opt-in module).
+  // The existing system has no organizations, so nothing is gated there.
+  ['/api/admissions', 'admissions'],
+  ['/api/agts', 'admissions'],
   // Smart import (upload → AI extraction → review → create paper). A path
   // prefix, so it gates every /api/import-paper/* route and nothing else
   // importRoutes serves. Must stay above `app.use('/api', importRoutes)`.
@@ -426,6 +433,8 @@ app.use('/api/guardian-links', guardianLinkRoutes); // Org admins review parent 
 // An institute's admins manage their OWN organization. Platform only: the
 // existing system has no organizations, so there it is not served at all.
 app.use('/api/org-admin', requirePlatformDeployment, orgAdminRoutes);
+app.use('/api/students', requirePlatformDeployment, studentRoutes);
+app.use('/api/academic-years', requirePlatformDeployment, academicYearRoutes);
 app.use('/api/tests', testRoutes);
 app.use('/api/exams', examRoutes);
 app.use('/api/attempts', attemptRoutes);

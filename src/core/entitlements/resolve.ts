@@ -13,7 +13,7 @@
  */
 
 import { withoutTenantScope } from '../tenancy/context';
-import { expandDependencies, allModuleKeys, CORE_MODULE_KEYS } from './moduleRegistry';
+import { expandDependencies, allModuleKeys, standardModuleKeys, CORE_MODULE_KEYS } from './moduleRegistry';
 
 export interface ResolvedEntitlement {
   orgId: string;
@@ -71,12 +71,13 @@ function platformOwnedEntitlement(orgId: string, status: string): ResolvedEntitl
  *
  * So an existing, unsubscribed organization keeps everything until the
  * platform decides how to bring it onto a plan — a deliberate act by platform
- * staff, never a side effect of deploying this code.
+ * staff, never a side effect of deploying this code. Opt-in modules are the
+ * exception: no organization has those until someone turns them on.
  */
 function unsubscribedEntitlement(orgId: string): ResolvedEntitlement {
   return {
     orgId,
-    modules: allModuleKeys(),
+    modules: standardModuleKeys(),
     limits: {},
     status: 'unsubscribed',
     writable: true,

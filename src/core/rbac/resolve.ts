@@ -23,16 +23,33 @@
  * because authorization now reads permissions, those admins would lose access
  * to exactly the features added after them. Custom roles keep their stored
  * list: an organization decides what its own roles grant.
+ *
+ * ── What "teacher" grants depends on the organization ───────────────────────
+ * An institute created with the standard teacher permissions gives them to
+ * every teacher, whether the account carries the system Teacher role or only
+ * `role: 'teacher'`. An older one keeps the legacy list until its administrator
+ * has been told and it is switched over (scripts/teacher-defaults.ts). An
+ * account with no organization — the existing system — is always on the legacy
+ * list, and nothing is looked up for it.
  */
 
 import { withoutTenantScope } from '../tenancy/context';
-import { permissionsForLegacyRole, SYSTEM_ROLE_TEMPLATES, type Permission } from './permissions';
+import { orgStateOf } from '../tenancy/orgState';
+import {
+  LEGACY_ROLE_PERMISSIONS,
+  permissionsForLegacyRole,
+  SYSTEM_ROLE_TEMPLATES,
+  teacherPermissionsFor,
+  type Permission,
+} from './permissions';
 
 export interface ResolvedAccess {
   permissions: Set<string>;
   /** Where they came from — invaluable when an authorization surprises someone. */
   source: 'roles' | 'legacy-role' | 'none';
   roleNames: string[];
+  /** Everything "a teacher" may do in this organization — see effectiveLegacyRole. */
+  teacherPermissions?: readonly string[];
 }
 
 interface RoleRecord {
@@ -43,8 +60,14 @@ interface RoleRecord {
   orgId?: string;
 }
 
-function permissionsOfRole(role: RoleRecord): readonly string[] {
+/** What a teacher may do in this organization. */
+export async function teacherPermissionsIn(orgId?: string | null): Promise<readonly Permission[]> {
+  return orgId ? teacherPermissionsFor((await orgStateOf(String(orgId))).teacherPermissions) : LEGACY_ROLE_PERMISSIONS.teacher;
+}
+
+function permissionsOfRole(role: RoleRecord, teacherPermissions: readonly string[]): readonly string[] {
   if (role.isSystem && role.key) {
+    if (role.key === 'teacher') return teacherPermissions;
     const template = SYSTEM_ROLE_TEMPLATES.find((t) => t.key === role.key);
     if (template) return template.permissions;
   }
@@ -77,13 +100,14 @@ export async function resolveUserPermissions(user: {
       user.orgId ? String(r.orgId ?? '') === String(user.orgId) : !r.orgId,
     );
 
+    const teacherPermissions = await teacherPermissionsIn(user.orgId);
     const permissions = new Set<string>();
-    for (const role of own) for (const p of permissionsOfRole(role)) permissions.add(p);
+    for (const role of own) for (const p of permissionsOfRole(role, teacherPermissions)) permissions.add(p);
 
-    return { permissions, source: 'roles', roleNames: own.map((r) => r.name) };
+    return { permissions, source: 'roles', roleNames: own.map((r) => r.name), teacherPermissions };
   }
 
-  const legacy = permissionsForLegacyRole(user.role);
+  const legacy = user.role === 'teacher' ? await teacherPermissionsIn(user.orgId) : permissionsForLegacyRole(user.role);
   if (legacy.length > 0) {
     return {
       permissions: new Set<string>(legacy as string[]),

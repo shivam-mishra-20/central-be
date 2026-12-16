@@ -37,10 +37,10 @@ router.post('/refresh', authLimiter, async (req: Request, res: Response) => {
     return res.status(401).json({ message: 'Please sign in again.', code: 'REFRESH_INVALID' });
   }
   const user = (await withoutTenantScope('auth:refresh', async () =>
-    User.findById(claims.id).select('role status orgId tokenVersion').lean(),
-  )) as { _id: unknown; role?: string; status?: string; orgId?: string; tokenVersion?: number } | null;
+    User.findById(claims.id).select('role status orgId tokenVersion archivedAt').lean(),
+  )) as { _id: unknown; role?: string; status?: string; orgId?: string; tokenVersion?: number; archivedAt?: Date } | null;
   const version = Number(user?.tokenVersion ?? 0) || 0;
-  if (!user || claims.tv !== version || user.status !== 'approved') {
+  if (!user || claims.tv !== version || user.status !== 'approved' || user.archivedAt) {
     return res.status(401).json({ message: 'Please sign in again.', code: 'SESSION_REVOKED' });
   }
   if (user.orgId && refusesOrganizationAccounts()) {

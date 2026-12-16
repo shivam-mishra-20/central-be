@@ -27,7 +27,8 @@ import ScholarshipAttempt from '../../models/ScholarshipAttempt';
 import { currentTenantOrgId, requireTenantScope } from '../../core/tenancy';
 import { deleteTenantFile, putTenantFile, signedUrlForTenantPath } from '../../core/storage/storageService';
 import { seatOf, withCapacity, type SeatResource } from '../../core/subscriptions/usage';
-import { resolveStudentClassAndBatch, takenAnywhere } from '../../controllers/userController';
+import { emailTakenMessage, takenAnywhere } from '../../core/accounts/uniqueness';
+import { resolveStudentClassAndBatch } from '../batchConfigService';
 import { logAudit } from '../../utils/logger';
 import {
   LegacyFamilyIndex,
@@ -756,7 +757,7 @@ async function createStudentAccount(lead: ILead, classLevel: number, account: Ac
     throw new AdmissionError(400, 'ACCOUNT_INVALID', (err as Error).message, { 'account.batch': (err as Error).message });
   }
   if (await takenAnywhere('email', account.email)) {
-    throw new AdmissionError(409, 'EMAIL_TAKEN', 'That email already has an account.', { 'account.email': 'Already in use' });
+    throw new AdmissionError(409, 'EMAIL_TAKEN', emailTakenMessage('That email already has an account.'), { 'account.email': emailTakenMessage('Already in use') });
   }
   if (await takenAnywhere('empCode', account.empCode)) {
     throw new AdmissionError(409, 'EMPCODE_TAKEN', 'That roll number is already used by another account.', { 'account.empCode': 'Already in use' });

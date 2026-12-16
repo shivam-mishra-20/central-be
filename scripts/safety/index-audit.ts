@@ -84,9 +84,6 @@ const INTENTIONAL: Record<string, string> = {
   'User.firebaseUid_1':
     'Firebase UIDs are globally unique by construction — the identity provider ' +
     'issues them, not this platform.',
-  'User.empCode_1':
-    'Employee codes are Abhigyan-specific and sparse. Flagged for review before ' +
-    'a second organization uses them; see the readiness report.',
   'PushDevice.token_1':
     'A push token names one physical app installation, so it belongs to one account at a ' +
     'time across ALL organizations — that is what stops a phone that switches account ' +

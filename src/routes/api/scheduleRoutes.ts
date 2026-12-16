@@ -13,8 +13,11 @@ import { aiLimiter, uploadLimiter } from '../../middlewares/rateLimiter';
 import { sendScheduleNotification, sendTeacherNotification } from '../../services/notificationService';
 import { initFirebaseAdmin, uploadToFirebase } from '../../services/firebaseService';
 import { cacheMiddleware, invalidateCacheOn } from '../../utils/cacheHelpers';
-import { normalizeClassValue } from '../../config/studentBatchConfig';
 import { mergeAdvancedBasicBatchValues, getStudentBatchConfigFromDatabase } from '../../services/batchConfigService';
+import { BatchNameTaken, studentsInBatch, updateBatch } from '../../services/batchLifecycle';
+import { cacheService } from '../../config/redis';
+import { serviceRealm } from '../../core/realm/realm';
+import { logAudit } from '../../utils/logger';
 import { getSchedulePolicy } from '../../services/schedule/schedulePolicy';
 import {
   ScheduleSession,
@@ -39,7 +42,7 @@ import {
   timeSlotsForOrg,
   type TimeSlot,
 } from '../../core/config/timeSlots';
-import { getOrgConfiguration } from '../../core/config/orgConfig';
+import { getOrgConfiguration, matchClassLevel } from '../../core/config/orgConfig';
 import {
   type ScheduleRoom,
   bookableRoomNumbers,
@@ -49,7 +52,6 @@ import {
   saveScheduleRooms,
 } from '../../core/config/scheduleRooms';
 import { loadRoomOccupancy } from '../../services/schedule/roomOccupancy';
-import { logAudit } from '../../utils/logger';
 import { putTenantFile } from '../../core/storage/storageService';
 import { INSTITUTE_ACCOUNT_CLAUSE } from '../../utils/instituteAudience';
 import { loadStaffAvailability, resolveAvailabilityDate } from '../../services/schedule/staffAvailability';
@@ -123,14 +125,28 @@ function isValidObjectId(id: string): boolean {
   return /^[0-9a-fA-F]{24}$/.test(id);
 }
 
-function normalizeClassLevels(input: unknown): string[] {
+/**
+ * The class keys a batch belongs to, in the organization's class order.
+ * Unrecognised classes are dropped, as they always were; 7–12 when the
+ * organization has configured none (the existing system).
+ */
+async function normalizeClassLevels(input: unknown): Promise<string[]> {
   if (!Array.isArray(input)) return [];
 
-  const normalized = input
-    .map((value) => normalizeClassValue(String(value)))
-    .filter((value): value is string => Boolean(value));
+  const configuration = await getOrgConfiguration();
+  const chosen = new Set(input.map((value) => matchClassLevel(String(value), configuration)?.key));
+  return configuration.classLevels.map((level) => level.key).filter((key) => chosen.has(key));
+}
 
-  return Array.from(new Set(normalized)).sort((a, b) => Number(a) - Number(b));
+/** Filter batches by class, in any spelling the organization recognises. */
+async function batchClassFilter(classLevel: string): Promise<unknown> {
+  const configuration = await getOrgConfiguration();
+  const level = matchClassLevel(classLevel, configuration);
+  if (!level) return classLevel;
+  // Configured batches may have been saved under the class's label or an alias.
+  return configuration.usingDefaults.classLevels
+    ? level.key
+    : { $in: [...new Set([level.key, level.label, ...level.aliases])] };
 }
 
 function normalizeBatchName(value: unknown): string {
@@ -496,8 +512,7 @@ router.get('/batches', authMiddleware, async (req: Request, res: Response) => {
     
     const query: any = tenantScope();
     if (classLevel) {
-      const normalizedClass = normalizeClassValue(String(classLevel));
-      query.classLevels = normalizedClass || classLevel;
+      query.classLevels = await batchClassFilter(String(classLevel));
     }
     
     const batches = await Batch.find(query).sort({ name: 1 });
@@ -514,7 +529,7 @@ router.post('/batches', authMiddleware, async (req: Request, res: Response) => {
       return res.status(403).json({ error: 'Only admins can create batches' });
     }
 
-    const normalizedClassLevels = normalizeClassLevels(req.body?.classLevels);
+    const normalizedClassLevels = await normalizeClassLevels(req.body?.classLevels);
     if (!req.body?.name || normalizedClassLevels.length === 0) {
       return res.status(400).json({ error: 'Batch name and valid class levels are required' });
     }
@@ -543,11 +558,25 @@ router.put('/batches/:id', authMiddleware, async (req: Request, res: Response) =
     const updatePayload: Record<string, unknown> = batchFields(req.body);
 
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'classLevels')) {
-      const normalizedClassLevels = normalizeClassLevels(req.body?.classLevels);
+      const normalizedClassLevels = await normalizeClassLevels(req.body?.classLevels);
       if (normalizedClassLevels.length === 0) {
         return res.status(400).json({ error: 'At least one valid class level is required' });
       }
       updatePayload.classLevels = normalizedClassLevels;
+    }
+
+    if (serviceRealm() === 'platform') {
+      if (updatePayload.name === '') return res.status(400).json({ error: 'Batch name is required' });
+      const result = await updateBatch(req.params.id, updatePayload);
+      if (!result) return res.status(404).json({ error: 'Batch not found' });
+      if (result.renamedFrom) {
+        const { batch, renamedFrom, moved } = result;
+        await logAudit((req as any).user?.id, 'batch.rename', String(batch._id), { from: renamedFrom, to: batch.name, moved });
+        // What its students are shown is cached by person, for a few minutes.
+        // Not awaited, like every other invalidation: the rename is already saved.
+        for (const key of ['schedule', 'assigned-exams', 'courses']) void cacheService.delPattern(`*${key}*`);
+      }
+      return res.json(result.batch);
     }
 
     // Scoped by organization as well as by id: an id is guessable and a bare
@@ -564,7 +593,7 @@ router.put('/batches/:id', authMiddleware, async (req: Request, res: Response) =
 
     return res.json(updatedBatch);
   } catch (error: any) {
-    if (isDuplicateBatchName(error)) {
+    if (error instanceof BatchNameTaken || isDuplicateBatchName(error)) {
       return res.status(409).json({ error: 'A batch with this name already exists' });
     }
     return res.status(500).json({ error: error.message });
@@ -578,6 +607,19 @@ router.delete('/batches/:id', authMiddleware, async (req: Request, res: Response
       return res.status(403).json({ error: 'Only admins can delete batches' });
     }
     
+    if (serviceRealm() === 'platform') {
+      const batch = await Batch.findOne({ _id: req.params.id, ...tenantScope() }).select('name').lean();
+      if (!batch) return res.status(404).json({ error: 'Batch not found' });
+      const students = await studentsInBatch(batch.name);
+      if (students) {
+        return res.status(409).json({
+          error: `${students === 1 ? '1 student is' : `${students} students are`} still in "${batch.name}". Move them to another batch first.`,
+          code: 'BATCH_IN_USE',
+          students,
+        });
+      }
+    }
+
     const removed = await Batch.findOneAndDelete({ _id: req.params.id, ...tenantScope() });
     if (!removed) return res.status(404).json({ error: 'Batch not found' });
     res.json({ success: true });
@@ -765,8 +807,7 @@ router.get('/firebase/batches', authMiddleware, async (req: Request, res: Respon
     // Fetch this organization's batches from MongoDB
     const query: any = tenantScope();
     if (classLevel) {
-      const normalizedClass = normalizeClassValue(String(classLevel));
-      query.classLevels = normalizedClass || classLevel;
+      query.classLevels = await batchClassFilter(String(classLevel));
     }
     
     const batches = await Batch.find(query).sort({ name: 1 }).lean();
@@ -1753,7 +1794,7 @@ router.post('/', authMiddleware, invalidateCacheOn(['schedule']), async (req: Re
       return res.status(400).json({ error: 'Choose a room from the room list — this one is missing, unknown or switched off.' });
     }
     scheduleData.roomNumber = roomNumber;
-    
+
     // Get teacher name for denormalization (try MongoDB first, then Firebase)
     let teacherName = '';
     if (teacherId) {

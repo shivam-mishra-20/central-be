@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
-import { legacyTokenNotBefore, refusesLongLivedToken, SESSION_REISSUE_REQUIRED } from '../core/auth/platformSessionPolicy';
+import { platformSessionRefusal } from '../core/auth/platformSessionPolicy';
+import { verifyJwt } from '../core/auth/tokens';
 import { serviceRealm } from '../core/realm/realm';
 import {
   getTenantContext,
@@ -192,8 +192,8 @@ function principalContext(
  *
  * So when a user HAS assigned roles, the role those checks see is the highest
  * legacy role their permissions fully justify, never higher than the account's
- * own: `admin` only with every permission, `teacher` only with every teacher
- * permission, otherwise `student` — the least-privileged branch in every
+ * own: `admin` only with every permission, `teacher` only with every permission
+ * a teacher has in that organization, otherwise `student` — the least-privileged branch in every
  * legacy handler. What they may legitimately do beyond that is reached through
  * routes guarded by `requirePermission`, which read the permissions directly.
  * A user with NO assigned roles is unchanged: the legacy bridge grants exactly
@@ -204,7 +204,7 @@ export function effectiveLegacyRole(stored: string | undefined, access: Resolved
   const holdsAll = (list: readonly string[]) => list.every((p) => access.permissions.has(p));
   if (stored === 'parent') return 'parent';
   if (stored === 'admin' && holdsAll(PERMISSIONS)) return 'admin';
-  if ((stored === 'admin' || stored === 'teacher') && holdsAll(LEGACY_ROLE_PERMISSIONS.teacher)) return 'teacher';
+  if ((stored === 'admin' || stored === 'teacher') && holdsAll(access.teacherPermissions ?? LEGACY_ROLE_PERMISSIONS.teacher)) return 'teacher';
   return 'student';
 }
 
@@ -231,15 +231,18 @@ async function applyAccess(req: Request, user: Record<string, unknown>, orgId: s
  *              password change, a reset, "sign out everywhere"). A token that
  *              predates `tv` is honoured only while the user has never been
  *              revoked, so no active user is signed out by this change.
- *   disabled   The account was rejected.
+ *   disabled   The account was rejected, or its student archived.
  */
-export function credentialRefusal(decoded: { tv?: unknown }, user: { tokenVersion?: unknown; status?: unknown }): Refusal | null {
+export function credentialRefusal(
+  decoded: { tv?: unknown },
+  user: { tokenVersion?: unknown; status?: unknown; archivedAt?: unknown },
+): Refusal | null {
   const current = Number(user.tokenVersion ?? 0) || 0;
   const presented = typeof decoded.tv === 'number' ? decoded.tv : null;
   if (presented === null ? current > 0 : presented !== current) {
     return { status: 401, message: 'This session has been signed out. Please sign in again.', code: 'SESSION_REVOKED' };
   }
-  if (user.status === 'rejected') {
+  if (user.status === 'rejected' || user.archivedAt) {
     return { status: 401, message: 'This account is not active.', code: 'ACCOUNT_DISABLED' };
   }
   return null;
@@ -328,7 +331,7 @@ export const authMiddleware = async (req: Request, res: Response, next: NextFunc
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as AuthPayload;
+    const decoded = verifyJwt<AuthPayload>(token, process.env.JWT_SECRET as string);
 
     // ── Audience, checked before anything else ────────────────────────────
     // A platform-staff token must never authenticate a tenant request. It
@@ -351,13 +354,15 @@ export const authMiddleware = async (req: Request, res: Response, next: NextFunc
       });
     }
 
-    // A ten-year platform token issued before PLATFORM_LEGACY_TOKEN_NOT_BEFORE
-    // is no longer honoured (core/auth/platformSessionPolicy). Unset: no change.
-    if (serviceRealm() === 'platform' && refusesLongLivedToken(decoded as { aud?: string; iat?: number; exp?: number }, legacyTokenNotBefore())) {
-      return res.status(SESSION_REISSUE_REQUIRED.status).json({
-        message: SESSION_REISSUE_REQUIRED.message,
-        code: SESSION_REISSUE_REQUIRED.code,
-      });
+    // ── SaaS session policy (Phase 2.1, F1) ──────────────────────────────
+    // On the SaaS runtime an institute user's credential must be a `tenant`
+    // session token with an expiry and, when stamped, the platform issuer. An
+    // audience-less token (the pre-2.1 30-day or ten-year shape) is refused
+    // with SESSION_REISSUE_REQUIRED, which every SaaS client treats as "sign in
+    // again". /api (Abhigyan Gurukul) never runs this — its tokens are unchanged.
+    if (serviceRealm() === 'platform') {
+      const refusal = platformSessionRefusal(decoded as { aud?: string; iss?: string; iat?: number; exp?: number });
+      if (refusal) return res.status(refusal.status).json({ message: refusal.message, code: refusal.code });
     }
 
     // Fetch user from DB to get profile and latest role/assignment metadata.
@@ -371,7 +376,7 @@ export const authMiddleware = async (req: Request, res: Response, next: NextFunc
     const User = require('../models/User').default;
     const user = await withoutTenantScope('auth:principal', async () =>
       User.findById(decoded.id)
-        .select('name role email classLevel batch firebaseUid status roleIds orgId accountType tokenVersion')
+        .select('name role email classLevel batch firebaseUid status roleIds orgId accountType tokenVersion archivedAt')
         .lean(),
     );
     
@@ -480,16 +485,17 @@ export const optionalAuthMiddleware = async (
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as AuthPayload;
-    // An ended long-lived platform session is treated as no session at all.
-    if (serviceRealm() === 'platform' && refusesLongLivedToken(decoded as { aud?: string; iat?: number; exp?: number }, legacyTokenNotBefore())) {
+    const decoded = verifyJwt<AuthPayload>(token, process.env.JWT_SECRET as string);
+    // A session the SaaS runtime would refuse is treated as no session at all
+    // (Phase 2.1, F1): the request continues anonymously.
+    if (serviceRealm() === 'platform' && platformSessionRefusal(decoded as { aud?: string; iss?: string; iat?: number; exp?: number })) {
       return next();
     }
     const User = require('../models/User').default;
     // Unscoped, by the signed id — see authMiddleware.
     const user = await withoutTenantScope('auth:principal', async () =>
       User.findById(decoded.id)
-        .select('name role email classLevel batch firebaseUid status roleIds orgId accountType tokenVersion')
+        .select('name role email classLevel batch firebaseUid status roleIds orgId accountType tokenVersion archivedAt')
         .lean(),
     );
 

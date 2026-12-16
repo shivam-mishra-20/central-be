@@ -67,6 +67,9 @@ export async function createOrganization(input: CreateOrgInput) {
       // at which a new organization exists without it: until a subscription
       // grants paid modules, it has core modules only (see resolve.ts).
       subscriptionRequired: true,
+      // In the same insert for the same reason: no teacher of a new institute
+      // ever holds the wider legacy permissions, not even briefly.
+      teacherPermissions: 'standard',
     });
 
     const orgId = String(org._id);
@@ -168,7 +171,7 @@ export async function getOrganizationCounts(orgId: string) {
 
     const [users, students, teachers, admins, exams] = await Promise.all([
       User.countDocuments({ orgId }),
-      User.countDocuments({ orgId, role: 'student' }),
+      User.countDocuments({ orgId, role: 'student', archivedAt: null }),
       User.countDocuments({ orgId, role: 'teacher' }),
       User.countDocuments({ orgId, role: 'admin' }),
       Exam.countDocuments({ orgId }),

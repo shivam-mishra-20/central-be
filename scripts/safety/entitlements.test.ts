@@ -2,7 +2,8 @@
  * Entitlement resolution and module gating.
  *
  * The highest-value check in this file is the FIRST one: an organization with
- * no Subscription must resolve to EVERY module. Today no organization has a
+ * no Subscription must resolve to EVERY module (but the opt-in ones, which no
+ * organization has until someone turns them on). Today no organization has a
  * subscription — the collection is brand new — so a "no subscription means no
  * modules" default would make every `requireModule()` route start returning 403
  * the moment this shipped.
@@ -23,6 +24,7 @@ import {
   expandDependencies,
   validateRegistry,
   allModuleKeys,
+  standardModuleKeys,
   isCoreModule,
 } from '../../src/core/entitlements/moduleRegistry';
 import { computeModules, computeLimits } from '../../src/core/entitlements/resolve';
@@ -166,7 +168,9 @@ function main() {
 
   // ── THE DEFAULT THAT PREVENTS AN OUTAGE ─────────────────────────────────
   // Verified by reading the source, because resolveEntitlement() needs a
-  // database. The unsubscribed path returns allModuleKeys().
+  // database. The unsubscribed path returns standardModuleKeys(): everything
+  // except the opt-in modules, named here so that marking another one opt-in —
+  // and taking it away from those organizations — is a decision, not a slip.
   console.log('\nthe no-subscription default (outage prevention)');
   {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -180,8 +184,9 @@ function main() {
       source.indexOf('export function computeModules'),
     );
     check(
-      'an organization with NO subscription resolves to ALL modules',
-      unsubscribedFn.includes('allModuleKeys()'),
+      'an organization with NO subscription resolves to every module but admissions',
+      unsubscribedFn.includes('modules: standardModuleKeys()') &&
+        allModuleKeys().filter((k) => !standardModuleKeys().includes(k)).join() === 'admissions',
       'returning [] here would 403 every gated route the moment this shipped — ' +
         'no organization has a Subscription yet',
     );

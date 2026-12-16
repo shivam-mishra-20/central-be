@@ -21,6 +21,8 @@ export interface OrgState {
   exists: boolean;
   status?: string;
   deleting: boolean;
+  /** Which default teacher permissions it is on — see core/rbac/permissions. */
+  teacherPermissions?: string;
 }
 
 export const READ_ONLY_STATUSES = new Set(['suspended', 'cancelled', 'terminated']);
@@ -34,10 +36,10 @@ export async function orgStateOf(orgId: string): Promise<OrgState> {
   const org = (await withoutTenantScope('tenancy:org-state', async () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const Org = require('../../models/Org').default;
-    return Org.findById(orgId).select('status deletion').lean();
-  })) as { status?: string; deletion?: unknown } | null;
+    return Org.findById(orgId).select('status deletion teacherPermissions').lean();
+  })) as { status?: string; deletion?: unknown; teacherPermissions?: string } | null;
   const state: OrgState = org
-    ? { exists: true, status: org.status, deleting: Boolean(org.deletion) }
+    ? { exists: true, status: org.status, deleting: Boolean(org.deletion), teacherPermissions: org.teacherPermissions }
     : { exists: false, deleting: false };
   cache.set(orgId, { state, at: Date.now() });
   return state;

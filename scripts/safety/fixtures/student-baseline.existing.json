@@ -1,0 +1,1645 @@
+{
+ "batch create: Lakshya": {
+  "status": 201,
+  "body": {
+   "name": "Lakshya",
+   "classLevels": [
+    "11",
+    "12"
+   ]
+  }
+ },
+ "batch create: Commerce": {
+  "status": 201,
+  "body": {
+   "name": "Commerce",
+   "classLevels": [
+    "12"
+   ]
+  }
+ },
+ "batch create: Advanced": {
+  "status": 201,
+  "body": {
+   "name": "Advanced",
+   "classLevels": [
+    "10"
+   ]
+  }
+ },
+ "batch create: Basic": {
+  "status": 201,
+  "body": {
+   "name": "Basic",
+   "classLevels": [
+    "10"
+   ]
+  }
+ },
+ "batch create: No class": {
+  "status": 400,
+  "body": {
+   "error": "Batch name and valid class levels are required"
+  }
+ },
+ "batch create: Wrong class": {
+  "status": 400,
+  "body": {
+   "error": "Batch name and valid class levels are required"
+  }
+ },
+ "batch create: Mixed": {
+  "status": 201,
+  "body": {
+   "name": "Mixed",
+   "classLevels": [
+    "8"
+   ]
+  }
+ },
+ "batch create: duplicate name": {
+  "status": 201,
+  "body": {
+   "name": "Lakshya",
+   "classLevels": [
+    "9"
+   ]
+  }
+ },
+ "batch create: as teacher": {
+  "status": 403,
+  "body": {
+   "error": "Only admins can create batches"
+  }
+ },
+ "batch list": {
+  "status": 200,
+  "body": [
+   {
+    "name": "Advanced/Basic",
+    "classLevels": [
+     "10"
+    ]
+   },
+   {
+    "name": "Commerce",
+    "classLevels": [
+     "12"
+    ]
+   },
+   {
+    "name": "Lakshya",
+    "classLevels": [
+     "11",
+     "12"
+    ]
+   },
+   {
+    "name": "Mixed",
+    "classLevels": [
+     "8"
+    ]
+   }
+  ]
+ },
+ "batch list: class 11": {
+  "status": 200,
+  "body": [
+   {
+    "name": "Lakshya",
+    "classLevels": [
+     "11",
+     "12"
+    ]
+   }
+  ]
+ },
+ "batch list: class Class 12": {
+  "status": 200,
+  "body": [
+   {
+    "name": "Commerce",
+    "classLevels": [
+     "12"
+    ]
+   },
+   {
+    "name": "Lakshya",
+    "classLevels": [
+     "11",
+     "12"
+    ]
+   }
+  ]
+ },
+ "batch list: class 8th": {
+  "status": 200,
+  "body": [
+   {
+    "name": "Mixed",
+    "classLevels": [
+     "8"
+    ]
+   }
+  ]
+ },
+ "batch list: class Dropper": {
+  "status": 200,
+  "body": []
+ },
+ "student batch config (staff)": {
+  "status": 200,
+  "body": {
+   "classes": [
+    {
+     "classValue": "7",
+     "classLabel": "Class 7",
+     "batches": [],
+     "requiresBatch": false
+    },
+    {
+     "classValue": "8",
+     "classLabel": "Class 8",
+     "batches": [
+      "Mixed"
+     ],
+     "requiresBatch": true
+    },
+    {
+     "classValue": "9",
+     "classLabel": "Class 9",
+     "batches": [],
+     "requiresBatch": false
+    },
+    {
+     "classValue": "10",
+     "classLabel": "Class 10",
+     "batches": [
+      "Advanced/Basic"
+     ],
+     "requiresBatch": true
+    },
+    {
+     "classValue": "11",
+     "classLabel": "Class 11",
+     "batches": [
+      "Lakshya"
+     ],
+     "requiresBatch": true
+    },
+    {
+     "classValue": "12",
+     "classLabel": "Class 12",
+     "batches": [
+      "Commerce",
+      "Lakshya"
+     ],
+     "requiresBatch": true
+    }
+   ],
+   "batchRules": {
+    "7": [],
+    "8": [
+     "Mixed"
+    ],
+    "9": [],
+    "10": [
+     "Advanced/Basic"
+    ],
+    "11": [
+     "Lakshya"
+    ],
+    "12": [
+     "Commerce",
+     "Lakshya"
+    ]
+   }
+  }
+ },
+ "student batch config (public)": {
+  "status": 200,
+  "body": {
+   "classes": [
+    {
+     "classValue": "7",
+     "classLabel": "Class 7",
+     "batches": [],
+     "requiresBatch": false
+    },
+    {
+     "classValue": "8",
+     "classLabel": "Class 8",
+     "batches": [
+      "Mixed"
+     ],
+     "requiresBatch": true
+    },
+    {
+     "classValue": "9",
+     "classLabel": "Class 9",
+     "batches": [],
+     "requiresBatch": false
+    },
+    {
+     "classValue": "10",
+     "classLabel": "Class 10",
+     "batches": [
+      "Advanced/Basic"
+     ],
+     "requiresBatch": true
+    },
+    {
+     "classValue": "11",
+     "classLabel": "Class 11",
+     "batches": [
+      "Lakshya"
+     ],
+     "requiresBatch": true
+    },
+    {
+     "classValue": "12",
+     "classLabel": "Class 12",
+     "batches": [
+      "Commerce",
+      "Lakshya"
+     ],
+     "requiresBatch": true
+    }
+   ],
+   "batchRules": {
+    "7": [],
+    "8": [
+     "Mixed"
+    ],
+    "9": [],
+    "10": [
+     "Advanced/Basic"
+    ],
+    "11": [
+     "Lakshya"
+    ],
+    "12": [
+     "Commerce",
+     "Lakshya"
+    ]
+   }
+  }
+ },
+ "create: class \"9\"": {
+  "status": 201,
+  "body": {
+   "id": "<id>",
+   "name": "Student 1",
+   "email": "s1@baseline.test",
+   "role": "student",
+   "empCode": "BASE-N1"
+  },
+  "stored": {
+   "classLevel": "Class 9",
+   "batch": "",
+   "status": "approved",
+   "registrationSource": "admin"
+  }
+ },
+ "create: class \"Class 9\"": {
+  "status": 201,
+  "body": {
+   "id": "<id>",
+   "name": "Student 2",
+   "email": "s2@baseline.test",
+   "role": "student",
+   "empCode": "BASE-N2"
+  },
+  "stored": {
+   "classLevel": "Class 9",
+   "batch": "",
+   "status": "approved",
+   "registrationSource": "admin"
+  }
+ },
+ "create: class \"class 9\"": {
+  "status": 201,
+  "body": {
+   "id": "<id>",
+   "name": "Student 3",
+   "email": "s3@baseline.test",
+   "role": "student",
+   "empCode": "BASE-N3"
+  },
+  "stored": {
+   "classLevel": "Class 9",
+   "batch": "",
+   "status": "approved",
+   "registrationSource": "admin"
+  }
+ },
+ "create: class \"9th\"": {
+  "status": 201,
+  "body": {
+   "id": "<id>",
+   "name": "Student 4",
+   "email": "s4@baseline.test",
+   "role": "student",
+   "empCode": "BASE-N4"
+  },
+  "stored": {
+   "classLevel": "Class 9",
+   "batch": "",
+   "status": "approved",
+   "registrationSource": "admin"
+  }
+ },
+ "create: class \"Class-9\"": {
+  "status": 201,
+  "body": {
+   "id": "<id>",
+   "name": "Student 5",
+   "email": "s5@baseline.test",
+   "role": "student",
+   "empCode": "BASE-N5"
+  },
+  "stored": {
+   "classLevel": "Class 9",
+   "batch": "",
+   "status": "approved",
+   "registrationSource": "admin"
+  }
+ },
+ "create: class \" IX 9 \"": {
+  "status": 201,
+  "body": {
+   "id": "<id>",
+   "name": "Student 6",
+   "email": "s6@baseline.test",
+   "role": "student",
+   "empCode": "BASE-N6"
+  },
+  "stored": {
+   "classLevel": "Class 9",
+   "batch": "",
+   "status": "approved",
+   "registrationSource": "admin"
+  }
+ },
+ "create: class \"09\"": {
+  "status": 201,
+  "body": {
+   "id": "<id>",
+   "name": "Student 7",
+   "email": "s7@baseline.test",
+   "role": "student",
+   "empCode": "BASE-N7"
+  },
+  "stored": {
+   "classLevel": "Class 9",
+   "batch": "",
+   "status": "approved",
+   "registrationSource": "admin"
+  }
+ },
+ "create: class \"7\"": {
+  "status": 201,
+  "body": {
+   "id": "<id>",
+   "name": "Student 8",
+   "email": "s8@baseline.test",
+   "role": "student",
+   "empCode": "BASE-N8"
+  },
+  "stored": {
+   "classLevel": "Class 7",
+   "batch": "",
+   "status": "approved",
+   "registrationSource": "admin"
+  }
+ },
+ "create: class \"8\"": {
+  "status": 201,
+  "body": {
+   "id": "<id>",
+   "name": "Student 9",
+   "email": "s9@baseline.test",
+   "role": "student",
+   "empCode": "BASE-N9"
+  },
+  "stored": {
+   "classLevel": "Class 8",
+   "batch": "Mixed",
+   "status": "approved",
+   "registrationSource": "admin"
+  }
+ },
+ "create: class \"6\"": {
+  "status": 400,
+  "body": {
+   "message": "Student class must be between 7 and 12"
+  },
+  "stored": null
+ },
+ "create: class \"13\"": {
+  "status": 400,
+  "body": {
+   "message": "Student class must be between 7 and 12"
+  },
+  "stored": null
+ },
+ "create: class \"Class 6\"": {
+  "status": 400,
+  "body": {
+   "message": "Student class must be between 7 and 12"
+  },
+  "stored": null
+ },
+ "create: class \"Dropper\"": {
+  "status": 400,
+  "body": {
+   "message": "Student class must be between 7 and 12"
+  },
+  "stored": null
+ },
+ "create: class \"XI\"": {
+  "status": 400,
+  "body": {
+   "message": "Student class must be between 7 and 12"
+  },
+  "stored": null
+ },
+ "create: class \"\"": {
+  "status": 400,
+  "body": {
+   "message": "Student class must be between 7 and 12"
+  },
+  "stored": null
+ },
+ "create: class missing": {
+  "status": 400,
+  "body": {
+   "message": "Student class must be between 7 and 12"
+  },
+  "stored": null
+ },
+ "create: class 11, batch exact": {
+  "status": 201,
+  "body": {
+   "id": "<id>",
+   "name": "Student 17",
+   "email": "s17@baseline.test",
+   "role": "student",
+   "empCode": "BASE-N17"
+  },
+  "stored": {
+   "classLevel": "Class 11",
+   "batch": "Lakshya",
+   "status": "approved",
+   "registrationSource": "admin"
+  }
+ },
+ "create: class 11, batch other case": {
+  "status": 201,
+  "body": {
+   "id": "<id>",
+   "name": "Student 18",
+   "email": "s18@baseline.test",
+   "role": "student",
+   "empCode": "BASE-N18"
+  },
+  "stored": {
+   "classLevel": "Class 11",
+   "batch": "Lakshya",
+   "status": "approved",
+   "registrationSource": "admin"
+  }
+ },
+ "create: class 11, batch missing": {
+  "status": 400,
+  "body": {
+   "message": "Invalid batch for Class 11. Allowed: Lakshya"
+  },
+  "stored": null
+ },
+ "create: class 12, batch unknown": {
+  "status": 400,
+  "body": {
+   "message": "Invalid batch for Class 12. Allowed: Commerce, Lakshya"
+  },
+  "stored": null
+ },
+ "create: class 10, merged batch": {
+  "status": 201,
+  "body": {
+   "id": "<id>",
+   "name": "Student 21",
+   "email": "s21@baseline.test",
+   "role": "student",
+   "empCode": "BASE-N21"
+  },
+  "stored": {
+   "classLevel": "Class 10",
+   "batch": "Advanced/Basic",
+   "status": "approved",
+   "registrationSource": "admin"
+  }
+ },
+ "create: class 10, former batch": {
+  "status": 400,
+  "body": {
+   "message": "Invalid batch for Class 10. Allowed: Advanced/Basic"
+  },
+  "stored": null
+ },
+ "create: no code": {
+  "status": 400,
+  "body": {
+   "message": "empCode is mandatory for teachers and students"
+  },
+  "stored": null
+ },
+ "create: duplicate email": {
+  "status": 400,
+  "body": {
+   "message": "Email already in use"
+  },
+  "stored": null
+ },
+ "create: duplicate code": {
+  "status": 400,
+  "body": {
+   "message": "empCode already in use by another user"
+  },
+  "stored": null
+ },
+ "create: unknown role": {
+  "status": 400,
+  "body": {
+   "message": "Role must be one of admin, teacher, or student"
+  },
+  "stored": null
+ },
+ "create: as another admin": {
+  "status": 201,
+  "body": {
+   "id": "<id>",
+   "name": "Student 27",
+   "email": "s27@baseline.test",
+   "role": "admin"
+  },
+  "stored": {
+   "status": "approved",
+   "registrationSource": "admin"
+  }
+ },
+ "update: code of another student": {
+  "status": 400,
+  "body": {
+   "message": "empCode BASE-N1 is already assigned to Student 1"
+  }
+ },
+ "update: email of another student": {
+  "status": 400,
+  "body": {
+   "message": "Email already in use"
+  }
+ },
+ "update: own code and email unchanged": {
+  "status": 200,
+  "body": {
+   "id": "<id>",
+   "name": "Base known",
+   "email": "known@baseline.test",
+   "role": "student",
+   "empCode": "BASE-S1",
+   "classLevel": "Class 9",
+   "batch": ""
+  }
+ },
+ "update: class with batches, none given": {
+  "status": 400,
+  "body": {
+   "message": "Invalid batch for Class 11. Allowed: Lakshya"
+  }
+ },
+ "update: class and batch": {
+  "status": 200,
+  "body": {
+   "id": "<id>",
+   "name": "Base known",
+   "email": "known@baseline.test",
+   "role": "student",
+   "empCode": "BASE-S1",
+   "classLevel": "Class 11",
+   "batch": "Lakshya"
+  }
+ },
+ "update: unsupported class": {
+  "status": 400,
+  "body": {
+   "message": "Student class must be between 7 and 12"
+  }
+ },
+ "approve: no code": {
+  "status": 400,
+  "body": {
+   "message": "Employee/Student code (empCode) is required for approval"
+  }
+ },
+ "approve: code in use": {
+  "status": 400,
+  "body": {
+   "message": "Code \"BASE-S1\" is already assigned to Base known"
+  }
+ },
+ "list: student fields": {
+  "status": 200,
+  "body": {
+   "array": true,
+   "count": 1,
+   "fields": [
+    "__v",
+    "_id",
+    "accountType",
+    "authProvider",
+    "batch",
+    "branchId",
+    "classLevel",
+    "createdAt",
+    "email",
+    "empCode",
+    "firebaseUid",
+    "inviteTokenHash",
+    "name",
+    "passwordResetExpires",
+    "passwordResetToken",
+    "phone",
+    "pushToken",
+    "registrationSource",
+    "role",
+    "roleIds",
+    "settings",
+    "status",
+    "studyGoals",
+    "targetExams",
+    "tokenVersion",
+    "updatedAt",
+    "welcomeTutorialCompleted"
+   ],
+   "row": {
+    "_id": "<id>",
+    "name": "Base known",
+    "email": "known@baseline.test",
+    "role": "student",
+    "roleIds": [],
+    "tokenVersion": 0,
+    "accountType": "INSTITUTE_STUDENT",
+    "status": "approved",
+    "registrationSource": "unknown",
+    "phone": "9000000001",
+    "empCode": "BASE-S1",
+    "pushToken": "ExponentPushToken[baseline]",
+    "targetExams": [],
+    "studyGoals": [],
+    "firebaseUid": "firebase-baseline",
+    "classLevel": "Class 11",
+    "authProvider": "local",
+    "passwordResetToken": "reset-hash",
+    "passwordResetExpires": "<date>",
+    "inviteTokenHash": "invite-hash",
+    "welcomeTutorialCompleted": false,
+    "branchId": null,
+    "settings": {
+     "pushNotifications": true,
+     "emailNotifications": true,
+     "examReminders": true,
+     "doubtAlerts": true,
+     "scheduleUpdates": true,
+     "materialUpdates": true,
+     "notesUpdates": true,
+     "autoSave": true,
+     "language": "English",
+     "_id": "<id>"
+    },
+    "createdAt": "<date>",
+    "updatedAt": "<date>",
+    "__v": 0,
+    "batch": "Lakshya"
+   }
+  }
+ },
+ "get: student fields": {
+  "status": 200,
+  "body": [
+   "__v",
+   "_id",
+   "accountType",
+   "authProvider",
+   "batch",
+   "branchId",
+   "classLevel",
+   "createdAt",
+   "email",
+   "empCode",
+   "firebaseUid",
+   "inviteTokenHash",
+   "name",
+   "passwordResetExpires",
+   "passwordResetToken",
+   "phone",
+   "pushToken",
+   "registrationSource",
+   "role",
+   "roleIds",
+   "settings",
+   "status",
+   "studyGoals",
+   "targetExams",
+   "tokenVersion",
+   "updatedAt",
+   "welcomeTutorialCompleted"
+  ]
+ },
+ "pending: fields": {
+  "status": 200,
+  "body": {
+   "count": 1,
+   "fields": [
+    "__v",
+    "_id",
+    "accountType",
+    "authProvider",
+    "branchId",
+    "classLevel",
+    "createdAt",
+    "email",
+    "name",
+    "registrationSource",
+    "role",
+    "roleIds",
+    "settings",
+    "status",
+    "studyGoals",
+    "targetExams",
+    "tokenVersion",
+    "updatedAt",
+    "welcomeTutorialCompleted"
+   ]
+  }
+ },
+ "registrations: fields": {
+  "status": 200,
+  "body": {
+   "count": 1,
+   "fields": [
+    "__v",
+    "_id",
+    "accountType",
+    "authProvider",
+    "batch",
+    "branchId",
+    "classLevel",
+    "createdAt",
+    "email",
+    "empCode",
+    "firebaseUid",
+    "inviteTokenHash",
+    "name",
+    "passwordResetExpires",
+    "passwordResetToken",
+    "phone",
+    "pushToken",
+    "registrationSource",
+    "role",
+    "roleIds",
+    "settings",
+    "status",
+    "studyGoals",
+    "targetExams",
+    "tokenVersion",
+    "updatedAt",
+    "welcomeTutorialCompleted"
+   ]
+  }
+ },
+ "list: classLevel=11": {
+  "status": 200,
+  "body": [
+   "Base known",
+   "Student 17",
+   "Student 18"
+  ]
+ },
+ "list: classLevel=Class%209": {
+  "status": 200,
+  "body": [
+   "Base pending",
+   "Student 1",
+   "Student 2",
+   "Student 3",
+   "Student 4",
+   "Student 5",
+   "Student 6",
+   "Student 7"
+  ]
+ },
+ "list: classLevel=Dropper": {
+  "status": 200,
+  "body": []
+ },
+ "list: batch=Lakshya": {
+  "status": 200,
+  "body": [
+   "Base known",
+   "Student 17",
+   "Student 18"
+  ]
+ },
+ "list: role=teacher": {
+  "status": 200,
+  "body": [
+   "Base teacher"
+  ]
+ },
+ "list: as student": {
+  "status": 403,
+  "body": {
+   "message": "You do not have permission to do this.",
+   "code": "PERMISSION_DENIED",
+   "required": [
+    "users.read",
+    "students.read",
+    "teachers.read"
+   ]
+  }
+ },
+ "approve": {
+  "status": 200,
+  "body": {
+   "message": "User approved successfully",
+   "user": {
+    "id": "<id>",
+    "name": "Base pending",
+    "email": "pending@baseline.test",
+    "status": "approved",
+    "empCode": "BASE-P1"
+   }
+  }
+ },
+ "teacher/students": {
+  "status": 200,
+  "body": {
+   "keys": [
+    "page",
+    "students",
+    "total",
+    "totalPages"
+   ],
+   "returned": 14,
+   "total": 14,
+   "page": 1,
+   "totalPages": 1,
+   "fields": [
+    "_id",
+    "batch",
+    "classLevel",
+    "createdAt",
+    "email",
+    "name",
+    "phone"
+   ]
+  }
+ },
+ "teacher/students?limit=200": {
+  "status": 200,
+  "body": {
+   "keys": [
+    "page",
+    "students",
+    "total",
+    "totalPages"
+   ],
+   "returned": 14,
+   "total": 14,
+   "page": 1,
+   "totalPages": 1,
+   "fields": [
+    "_id",
+    "batch",
+    "classLevel",
+    "createdAt",
+    "email",
+    "name",
+    "phone"
+   ]
+  }
+ },
+ "teacher/students?limit=5": {
+  "status": 200,
+  "body": {
+   "keys": [
+    "page",
+    "students",
+    "total",
+    "totalPages"
+   ],
+   "returned": 5,
+   "total": 14,
+   "page": 1,
+   "totalPages": 3,
+   "fields": [
+    "_id",
+    "batch",
+    "classLevel",
+    "createdAt",
+    "email",
+    "name",
+    "phone"
+   ]
+  }
+ },
+ "teacher/students?limit=5&page=2": {
+  "status": 200,
+  "body": {
+   "keys": [
+    "page",
+    "students",
+    "total",
+    "totalPages"
+   ],
+   "returned": 5,
+   "total": 14,
+   "page": 2,
+   "totalPages": 3,
+   "fields": []
+  }
+ },
+ "teacher/students?limit=1000": {
+  "status": 200,
+  "body": {
+   "keys": [
+    "page",
+    "students",
+    "total",
+    "totalPages"
+   ],
+   "returned": 14,
+   "total": 14,
+   "page": 1,
+   "totalPages": 1,
+   "fields": [
+    "_id",
+    "batch",
+    "classLevel",
+    "createdAt",
+    "email",
+    "name",
+    "phone"
+   ]
+  }
+ },
+ "teacher/students?limit=0": {
+  "status": 200,
+  "body": {
+   "keys": [
+    "page",
+    "students",
+    "total",
+    "totalPages"
+   ],
+   "returned": 14,
+   "total": 14,
+   "page": 1,
+   "totalPages": null,
+   "fields": [
+    "_id",
+    "batch",
+    "classLevel",
+    "createdAt",
+    "email",
+    "name",
+    "phone"
+   ]
+  }
+ },
+ "teacher/students?limit=abc": {
+  "status": 200,
+  "body": {
+   "keys": [
+    "page",
+    "students",
+    "total",
+    "totalPages"
+   ],
+   "returned": 14,
+   "total": 14,
+   "page": 1,
+   "totalPages": null,
+   "fields": [
+    "_id",
+    "batch",
+    "classLevel",
+    "createdAt",
+    "email",
+    "name",
+    "phone"
+   ]
+  }
+ },
+ "teacher/students?limit=-3": {
+  "status": 200,
+  "body": {
+   "keys": [
+    "page",
+    "students",
+    "total",
+    "totalPages"
+   ],
+   "returned": 3,
+   "total": 14,
+   "page": 1,
+   "totalPages": -4,
+   "fields": [
+    "_id",
+    "batch",
+    "classLevel",
+    "createdAt",
+    "email",
+    "name",
+    "phone"
+   ]
+  }
+ },
+ "teacher/students?page=0": {
+  "status": 500,
+  "body": {
+   "error": "Failed to fetch students"
+  }
+ },
+ "teacher/students?classLevel=11": {
+  "status": 200,
+  "body": {
+   "keys": [
+    "page",
+    "students",
+    "total",
+    "totalPages"
+   ],
+   "returned": 3,
+   "total": 3,
+   "page": 1,
+   "totalPages": 1,
+   "fields": [
+    "_id",
+    "batch",
+    "classLevel",
+    "createdAt",
+    "email",
+    "name",
+    "phone"
+   ]
+  }
+ },
+ "teacher/students?classLevel=Class%209&batch=": {
+  "status": 200,
+  "body": {
+   "keys": [
+    "page",
+    "students",
+    "total",
+    "totalPages"
+   ],
+   "returned": 8,
+   "total": 8,
+   "page": 1,
+   "totalPages": 1,
+   "fields": []
+  }
+ },
+ "teacher/students?batch=Lakshya": {
+  "status": 200,
+  "body": {
+   "keys": [
+    "page",
+    "students",
+    "total",
+    "totalPages"
+   ],
+   "returned": 3,
+   "total": 3,
+   "page": 1,
+   "totalPages": 1,
+   "fields": [
+    "_id",
+    "batch",
+    "classLevel",
+    "createdAt",
+    "email",
+    "name",
+    "phone"
+   ]
+  }
+ },
+ "teacher/students?search=known": {
+  "status": 200,
+  "body": {
+   "keys": [
+    "page",
+    "students",
+    "total",
+    "totalPages"
+   ],
+   "returned": 1,
+   "total": 1,
+   "page": 1,
+   "totalPages": 1,
+   "fields": [
+    "_id",
+    "batch",
+    "classLevel",
+    "createdAt",
+    "email",
+    "name",
+    "phone"
+   ]
+  }
+ },
+ "teacher/students as teacher": {
+  "status": 200,
+  "body": {
+   "keys": [
+    "page",
+    "students",
+    "total",
+    "totalPages"
+   ],
+   "returned": 1,
+   "total": 1,
+   "page": 1,
+   "totalPages": 1,
+   "fields": [
+    "_id",
+    "batch",
+    "classLevel",
+    "createdAt",
+    "email",
+    "name",
+    "phone"
+   ]
+  }
+ },
+ "teacher/batches as teacher": {
+  "status": 200,
+  "body": {
+   "batches": [
+    {
+     "name": "Advanced/Basic",
+     "studentCount": 1,
+     "examCount": 0
+    },
+    {
+     "name": "Lakshya",
+     "studentCount": 3,
+     "examCount": 0
+    },
+    {
+     "name": "Mixed",
+     "studentCount": 1,
+     "examCount": 0
+    }
+   ]
+  }
+ },
+ "teacher/performance as teacher": {
+  "status": 200,
+  "body": {
+   "performance": [],
+   "batchStats": [],
+   "page": 1
+  }
+ },
+ "teacher/student-report as teacher": {
+  "status": 200,
+  "body": {
+   "keys": [
+    "chapterWiseAccuracy",
+    "overallStats",
+    "recentAttempts",
+    "student",
+    "subjectWiseStats"
+   ],
+   "student": [
+    "_id",
+    "batch",
+    "classLevel",
+    "email",
+    "name",
+    "phone"
+   ]
+  }
+ },
+ "teacher/profile as teacher": {
+  "status": 200,
+  "body": [
+   "__v",
+   "_id",
+   "accountType",
+   "authProvider",
+   "branchId",
+   "createdAt",
+   "email",
+   "empCode",
+   "name",
+   "registrationSource",
+   "role",
+   "roleIds",
+   "settings",
+   "status",
+   "studyGoals",
+   "targetExams",
+   "tokenVersion",
+   "updatedAt",
+   "welcomeTutorialCompleted"
+  ]
+ },
+ "teacher/dashboard-stats as teacher": {
+  "status": 200,
+  "body": {
+   "exams": {
+    "total": 0,
+    "published": 0
+   },
+   "lectures": {
+    "total": 0,
+    "published": 0
+   },
+   "doubts": {
+    "pending": 0,
+    "resolved": 0
+   },
+   "studentCount": 1,
+   "recentAttempts": []
+  }
+ },
+ "schedule/students as teacher": {
+  "status": 200,
+  "body": [
+   {
+    "id": "<id>",
+    "name": "Base known",
+    "email": "known@baseline.test",
+    "classLevel": "Class 11",
+    "batch": "Lakshya",
+    "phone": "9000000001",
+    "source": "mongodb"
+   },
+   {
+    "id": "<id>",
+    "name": "Student 17",
+    "email": "s17@baseline.test",
+    "classLevel": "Class 11",
+    "batch": "Lakshya",
+    "source": "mongodb"
+   },
+   {
+    "id": "<id>",
+    "name": "Student 18",
+    "email": "s18@baseline.test",
+    "classLevel": "Class 11",
+    "batch": "Lakshya",
+    "source": "mongodb"
+   }
+  ]
+ },
+ "teacher/students as admin": {
+  "status": 200,
+  "body": {
+   "keys": [
+    "page",
+    "students",
+    "total",
+    "totalPages"
+   ],
+   "returned": 1,
+   "total": 1,
+   "page": 1,
+   "totalPages": 1,
+   "fields": [
+    "_id",
+    "batch",
+    "classLevel",
+    "createdAt",
+    "email",
+    "name",
+    "phone"
+   ]
+  }
+ },
+ "teacher/batches as admin": {
+  "status": 200,
+  "body": {
+   "batches": [
+    {
+     "name": "Advanced/Basic",
+     "studentCount": 1,
+     "examCount": 0
+    },
+    {
+     "name": "Lakshya",
+     "studentCount": 3,
+     "examCount": 0
+    },
+    {
+     "name": "Mixed",
+     "studentCount": 1,
+     "examCount": 0
+    }
+   ]
+  }
+ },
+ "teacher/performance as admin": {
+  "status": 200,
+  "body": {
+   "performance": [],
+   "batchStats": [],
+   "page": 1
+  }
+ },
+ "teacher/student-report as admin": {
+  "status": 200,
+  "body": {
+   "keys": [
+    "chapterWiseAccuracy",
+    "overallStats",
+    "recentAttempts",
+    "student",
+    "subjectWiseStats"
+   ],
+   "student": [
+    "_id",
+    "batch",
+    "classLevel",
+    "email",
+    "name",
+    "phone"
+   ]
+  }
+ },
+ "teacher/profile as admin": {
+  "status": 403,
+  "body": {
+   "error": "Access denied"
+  }
+ },
+ "teacher/dashboard-stats as admin": {
+  "status": 403,
+  "body": {
+   "error": "Access denied"
+  }
+ },
+ "schedule/students as admin": {
+  "status": 200,
+  "body": [
+   {
+    "id": "<id>",
+    "name": "Base known",
+    "email": "known@baseline.test",
+    "classLevel": "Class 11",
+    "batch": "Lakshya",
+    "phone": "9000000001",
+    "source": "mongodb"
+   },
+   {
+    "id": "<id>",
+    "name": "Student 17",
+    "email": "s17@baseline.test",
+    "classLevel": "Class 11",
+    "batch": "Lakshya",
+    "source": "mongodb"
+   },
+   {
+    "id": "<id>",
+    "name": "Student 18",
+    "email": "s18@baseline.test",
+    "classLevel": "Class 11",
+    "batch": "Lakshya",
+    "source": "mongodb"
+   }
+  ]
+ },
+ "teacher/students as student": {
+  "status": 403,
+  "body": {
+   "error": "Access denied"
+  }
+ },
+ "teacher/batches as student": {
+  "status": 403,
+  "body": {
+   "error": "Access denied"
+  }
+ },
+ "teacher/performance as student": {
+  "status": 403,
+  "body": {
+   "error": "Access denied"
+  }
+ },
+ "teacher/student-report as student": {
+  "status": 403,
+  "body": {
+   "error": "Access denied"
+  }
+ },
+ "teacher/profile as student": {
+  "status": 403,
+  "body": {
+   "error": "Access denied"
+  }
+ },
+ "teacher/dashboard-stats as student": {
+  "status": 403,
+  "body": {
+   "error": "Access denied"
+  }
+ },
+ "schedule/students as student": {
+  "status": 403,
+  "body": {
+   "error": "Not authorized"
+  }
+ },
+ "teacher permissions": {
+  "status": 200,
+  "body": {
+   "permissions": []
+  }
+ },
+ "teacher creates a student": {
+  "status": 201,
+  "body": {
+   "id": "<id>",
+   "name": "By teacher",
+   "email": "by-teacher@baseline.test",
+   "role": "student",
+   "empCode": "BASE-BT"
+  }
+ },
+ "teacher edits a student": {
+  "status": 200,
+  "body": {
+   "id": "<id>",
+   "name": "By teacher 2",
+   "email": "by-teacher@baseline.test",
+   "role": "student",
+   "empCode": "BASE-BT",
+   "classLevel": "Class 9",
+   "batch": ""
+  }
+ },
+ "teacher deletes a student": {
+  "status": 200,
+  "body": {
+   "message": "User deleted"
+  }
+ },
+ "teacher creates a teacher": {
+  "status": 201,
+  "body": {
+   "id": "<id>",
+   "name": "Colleague",
+   "email": "colleague@baseline.test",
+   "role": "teacher",
+   "empCode": "BASE-T2"
+  }
+ },
+ "teacher deletes a teacher": {
+  "status": 200,
+  "body": {
+   "message": "User deleted"
+  }
+ },
+ "batch rename": {
+  "status": 200,
+  "body": {
+   "name": "Lakshya 2",
+   "classLevels": [
+    "11",
+    "12"
+   ]
+  }
+ },
+ "batch rename: students": {
+  "onOldName": 3,
+  "onNewName": 0
+ },
+ "batch change classes": {
+  "status": 200,
+  "body": {
+   "name": "Commerce",
+   "classLevels": [
+    "11",
+    "12"
+   ]
+  }
+ },
+ "batch change classes: none valid": {
+  "status": 400,
+  "body": {
+   "error": "At least one valid class level is required"
+  }
+ },
+ "batch delete while in use": {
+  "status": 200,
+  "body": {
+   "success": true
+  }
+ },
+ "batch delete: unknown": {
+  "status": 404,
+  "body": {
+   "error": "Batch not found"
+  }
+ },
+ "public register: class \"9\"": {
+  "status": 201,
+  "body": {
+   "message": "Registration successful! Your account has been submitted for admin approval. You will receive a notification once approved.",
+   "userId": "<id>",
+   "status": "pending"
+  }
+ },
+ "public register: class \"9th\"": {
+  "status": 201,
+  "body": {
+   "message": "Registration successful! Your account has been submitted for admin approval. You will receive a notification once approved.",
+   "userId": "<id>",
+   "status": "pending"
+  }
+ },
+ "public register: class \"Dropper\"": {
+  "status": 400,
+  "body": {
+   "message": "Student class must be between 7 and 12"
+  }
+ },
+ "public register: class \"6\"": {
+  "status": 400,
+  "body": {
+   "message": "Student class must be between 7 and 12"
+  }
+ },
+ "admissions: meta": {
+  "status": 200,
+  "body": [
+   "calendars",
+   "canDelete",
+   "me",
+   "seatHoldDays",
+   "session",
+   "staff"
+  ]
+ },
+ "admissions: leads": {
+  "status": 200,
+  "body": [
+   "items",
+   "page",
+   "pages",
+   "summary",
+   "total"
+  ]
+ },
+ "admissions: leads as teacher": {
+  "status": 403,
+  "body": {
+   "message": "You do not have permission to do this.",
+   "code": "PERMISSION_DENIED",
+   "required": [
+    "enquiries.manage"
+   ]
+  }
+ },
+ "admissions: seats (public)": {
+  "status": 200,
+  "body": [
+   "configured",
+   "rows",
+   "session",
+   "totalLeft"
+  ]
+ },
+ "agts: leads": {
+  "status": 200,
+  "body": [
+   "items",
+   "page",
+   "pages",
+   "summary",
+   "total"
+  ]
+ },
+ "agts: tests (public)": {
+  "status": 200,
+  "body": [
+   "classes",
+   "tests"
+  ]
+ }
+}

@@ -74,8 +74,10 @@ async function main() {
   let failed = false;
   try {
     // ── Fixtures ───────────────────────────────────────────────────────────
+    // Platform-owned: AGTS is part of the opt-in admissions module, which no
+    // other organization has until it is turned on.
     const org = async (tag: string) =>
-      unscoped(() => Org.create({ name: `AGTS E2E ${tag}`, slug: `${RUN}-${tag}`, status: 'active', mobile: { androidPackage: `com.zzagts${tag}.p${process.pid}` } }));
+      unscoped(() => Org.create({ name: `AGTS E2E ${tag}`, slug: `${RUN}-${tag}`, status: 'active', isPlatformOwned: true, mobile: { androidPackage: `com.zzagts${tag}.p${process.pid}` } }));
     const orgA = String((await org('a'))._id);
     const orgB = String((await org('b'))._id);
     orgIds.push(orgA, orgB);

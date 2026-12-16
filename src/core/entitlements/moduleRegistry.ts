@@ -42,6 +42,11 @@ export interface ModuleDefinition {
   /** Metered resources this module consumes, for usage records later. */
   meters?: string[];
   onDisable: OnDisable;
+  /**
+   * Off unless someone turns it on for this organization. An organization with
+   * no subscription record has every module EXCEPT these (see resolve.ts).
+   */
+  optIn?: boolean;
 }
 
 /**
@@ -100,6 +105,10 @@ export const MODULES: ModuleDefinition[] = [
     description: 'Course structure, video, progress.' },
   { key: 'doubts', name: 'Doubts', tier: 'education', requires: ['students', 'teachers'], onDisable: 'retain',
     description: 'Two-way student–teacher chat.' },
+  // Built around one institute: numbered classes, its own admission session and
+  // its entrance test. Not in any plan until it is adapted for others.
+  { key: 'admissions', name: 'Admissions', tier: 'education', requires: ['students'], onDisable: 'retain', optIn: true,
+    description: 'Enquiries, applications, offers and enrolment.' },
 
   // ── Assessment — the wedge, in every plan ────────────────────────────────
   { key: 'exams', name: 'Exams', tier: 'assessment', requires: ['classes'], onDisable: 'retain',
@@ -152,6 +161,11 @@ export function isCoreModule(key: string): boolean {
 
 export function allModuleKeys(): string[] {
   return MODULES.map((m) => m.key);
+}
+
+/** Every module that does not have to be turned on by someone. */
+export function standardModuleKeys(): string[] {
+  return MODULES.filter((m) => !m.optIn).map((m) => m.key);
 }
 
 /**

@@ -88,7 +88,11 @@ import {
 } from '../../core/platform/registrationSettings';
 import { putPublicTenantAsset } from '../../core/storage/storageService';
 import { issueInvite, issueResetLink, revokeSessions, unusablePassword } from '../../core/accounts/accountLinks';
-import { mayActOn, resolveStudentClassAndBatch } from '../../controllers/userController';
+import { sendAccountKeyTaken, sendDuplicateAccountKey, takenAnywhere } from '../../core/accounts/uniqueness';
+import { STUDENT_ARCHIVED } from '../../core/accounts/projection';
+import { accountKeyProbeLimiter } from '../../middlewares/rateLimiter';
+import { mayActOn } from '../../controllers/userController';
+import { resolveStudentClassAndBatch } from '../../services/batchConfigService';
 import { logAudit } from '../../utils/logger';
 
 const router = Router();
@@ -157,7 +161,7 @@ router.get('/overview', read, async (_req, res) => {
   // Each extra count is best-effort: a dashboard tile showing "—" is better
   // than an overview that fails because one collection could not be counted.
   const soft = <T,>(p: Promise<T>) => p.catch(() => null);
-  const approved = (role: string) => soft(User.countDocuments({ ...scope, role, status: 'approved' }));
+  const approved = (role: string) => soft(User.countDocuments({ ...scope, role, status: 'approved', archivedAt: null }));
   const [users, pendingRegistrations, students, teachers, admins, parents, pendingParentLinks, exams, configuration, lastBuild] =
     await Promise.all([
       User.countDocuments({ ...scope }),
@@ -493,7 +497,8 @@ router.get('/plan', read, async (_req, res) => {
     status: entitlement.status,
     writable: entitlement.writable,
     limits: entitlement.limits,
-    modules: MODULES.map((m) => ({
+    // An opt-in module is not on offer, so it is listed only where it is on.
+    modules: MODULES.filter((m) => !m.optIn || enabled.has(m.key)).map((m) => ({
       key: m.key,
       name: m.name,
       tier: m.tier,
@@ -901,6 +906,7 @@ router.get('/audit', requireStaffPermission('audit.read'), async (req, res) => {
 router.post(
   '/invitations',
   requireStaffAnyPermission('users.create', 'students.create', 'teachers.create'),
+  accountKeyProbeLimiter,
   async (req: Req, res) => {
     const orgId = orgOf(res);
     if (!orgId) return;
@@ -909,7 +915,7 @@ router.post(
       const name = text(body.name, 80);
       const email = text(body.email, 120)?.toLowerCase();
       const role = String(body.role ?? '');
-      const empCode = text(body.empCode, 40);
+      const empCode = text(body.empCode, 40) || undefined;
       if (!name || !email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
         return res.status(400).json({ message: 'A name and a valid email are required.' });
       }
@@ -922,10 +928,10 @@ router.post(
       if (role !== 'admin' && !empCode) {
         return res.status(400).json({ message: 'A student or employee code is required.' });
       }
-      const taken = await withoutTenantScope('org-admin:invite-unique', async () =>
-        User.exists({ $or: [{ email }, ...(empCode ? [{ empCode }] : [])] }),
-      );
-      if (taken) return res.status(409).json({ message: 'That email or code is already in use.' });
+      if (await takenAnywhere('email', email)) return sendAccountKeyTaken(res, 'email', 409, 'That email is already in use.');
+      if (empCode && (await takenAnywhere('empCode', empCode))) {
+        return sendAccountKeyTaken(res, 'empCode', 409, 'That code is already in use.');
+      }
 
       let classLevel: string | undefined;
       let batch: string | undefined;
@@ -963,6 +969,7 @@ router.post(
         await auditRefusal(currentTenantOrgId(), req.user?.id, err);
         return undefined;
       }
+      if (sendDuplicateAccountKey(res, err, 409)) return undefined;
       const message = (err as Error)?.message || '';
       if (/class|batch/i.test(message)) return res.status(400).json({ message });
       return fail(res, err);
@@ -972,7 +979,7 @@ router.post(
 
 async function targetUser(req: Request, res: Response, action: 'update') {
   const user = await User.findOne({ _id: req.params.id, ...requireTenantScope('org-admin:target') })
-    .select('name email role status inviteTokenHash')
+    .select('name email role status inviteTokenHash archivedAt')
     .lean();
   if (!user) {
     res.status(404).json({ message: 'User not found' });
@@ -980,6 +987,10 @@ async function targetUser(req: Request, res: Response, action: 'update') {
   }
   if (!(await mayActOn(req, (user as { role?: string }).role, action))) {
     res.status(403).json({ message: 'You do not have permission to manage this account.', code: 'PERMISSION_DENIED' });
+    return null;
+  }
+  if (user.archivedAt) {
+    res.status(409).json(STUDENT_ARCHIVED);
     return null;
   }
   return user as { _id: unknown; email: string; role: string; inviteTokenHash?: string };
