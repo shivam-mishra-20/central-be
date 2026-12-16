@@ -9,6 +9,7 @@
 
 import { runWithTenant, withoutTenantScope } from '../tenancy/context';
 import { SYSTEM_ROLE_TEMPLATES, sanitizePermissions } from './permissions';
+import { teacherPermissionsIn } from './resolve';
 
 export interface ProvisionResult {
   created: string[];
@@ -24,6 +25,8 @@ export async function provisionSystemRoles(orgId: string): Promise<ProvisionResu
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const Role = require('../../models/Role').default;
 
+    const teacherPermissions = await teacherPermissionsIn(orgId);
+
     for (const template of SYSTEM_ROLE_TEMPLATES) {
       const found = await Role.findOne({ orgId, key: template.key });
       if (found) {
@@ -34,7 +37,7 @@ export async function provisionSystemRoles(orgId: string): Promise<ProvisionResu
         key: template.key,
         name: template.name,
         description: template.description,
-        permissions: sanitizePermissions([...template.permissions]),
+        permissions: sanitizePermissions([...(template.key === 'teacher' ? teacherPermissions : template.permissions)]),
         isSystem: true,
         templateKey: template.key,
         isActive: true,

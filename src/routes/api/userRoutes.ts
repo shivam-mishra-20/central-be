@@ -17,6 +17,7 @@
 import { Router } from 'express';
 import { authMiddleware } from '../../middlewares/authMiddleware';
 import { requireStaffAnyPermission, requireStaffPermission } from '../../middlewares/requirePermission';
+import { accountKeyProbeLimiter } from '../../middlewares/rateLimiter';
 import { adminCreateUser, adminListUsers, adminGetUser, adminUpdateUser, adminDeleteUser, adminDashboard, adminGetPendingUsers, adminApproveUser, adminRejectUser, adminGetRegistrationRecords, getStudentBatchConfig, getUserSettings, updateUserSettings, updateProfile } from '../../controllers/userController';
 import { changePassword } from '../../controllers/authController';
 
@@ -28,15 +29,15 @@ router.get('/dashboard', authMiddleware, requireStaffPermission('org.read'), adm
 // Registrations waiting for someone to let them in.
 router.get('/pending', authMiddleware, requireStaffPermission('registrations.review'), adminGetPendingUsers);
 router.get('/registrations', authMiddleware, requireStaffPermission('registrations.review'), adminGetRegistrationRecords);
-router.put('/:id/approve', authMiddleware, requireStaffPermission('registrations.review'), adminApproveUser);
+router.put('/:id/approve', authMiddleware, requireStaffPermission('registrations.review'), accountKeyProbeLimiter, adminApproveUser);
 router.put('/:id/reject', authMiddleware, requireStaffPermission('registrations.review'), adminRejectUser);
 
 // Accounts. The handler narrows by the TARGET account's role.
-router.post('/', authMiddleware, requireStaffAnyPermission('users.create', 'students.create', 'teachers.create'), adminCreateUser);
+router.post('/', authMiddleware, requireStaffAnyPermission('users.create', 'students.create', 'teachers.create'), accountKeyProbeLimiter, adminCreateUser);
 router.get('/', authMiddleware, requireStaffAnyPermission('users.read', 'students.read', 'teachers.read'), adminListUsers);
 router.get('/student-batch-config', authMiddleware, requireStaffAnyPermission('users.read', 'students.read', 'batches.read'), getStudentBatchConfig);
 router.get('/:id', authMiddleware, requireStaffAnyPermission('users.read', 'students.read', 'teachers.read'), adminGetUser);
-router.put('/:id', authMiddleware, requireStaffAnyPermission('users.update', 'students.update', 'teachers.update'), adminUpdateUser);
+router.put('/:id', authMiddleware, requireStaffAnyPermission('users.update', 'students.update', 'teachers.update'), accountKeyProbeLimiter, adminUpdateUser);
 router.delete('/:id', authMiddleware, requireStaffAnyPermission('users.delete', 'students.delete', 'teachers.delete'), adminDeleteUser);
 
 // User settings (for all authenticated users)

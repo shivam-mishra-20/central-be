@@ -61,6 +61,15 @@ export function unusablePassword(): string {
   return `invite:${crypto.randomBytes(24).toString('base64url')}`;
 }
 
+/**
+ * For an account created without an invitation: it has no password of its own,
+ * and can be sent an invitation whenever the institute is ready. Nobody knows
+ * the token this hash belongs to, and it has already expired.
+ */
+export function notInvitedYet(): { inviteTokenHash: string; inviteExpiresAt: Date } {
+  return { inviteTokenHash: hash(newToken()), inviteExpiresAt: new Date(0) };
+}
+
 export class LinkRefused extends Error {
   constructor(readonly httpStatus: number, message: string, readonly code: string) {
     super(message);
@@ -116,7 +125,7 @@ export async function redeem(kind: LinkKind, token: unknown, password: unknown):
         : { passwordResetToken: digest, passwordResetExpires: { $gt: now } };
     const user = await User.findOne(filter);
     if (!user) throw new LinkRefused(400, 'This link has expired or was already used.', 'LINK_EXPIRED');
-    if (user.status === 'rejected') throw new LinkRefused(400, 'This account is not active.', 'ACCOUNT_DISABLED');
+    if (user.status === 'rejected' || user.archivedAt) throw new LinkRefused(400, 'This account is not active.', 'ACCOUNT_DISABLED');
 
     user.password = chosen; // hashed by the pre-save hook
     user.tokenVersion = (Number(user.tokenVersion) || 0) + 1;

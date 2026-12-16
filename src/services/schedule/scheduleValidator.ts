@@ -33,6 +33,8 @@ export interface ScheduleSession {
   startTimeSlot: string;
   endTimeSlot: string;
   roomNumber: number | null;
+  /** The room's display name, for messages. Falls back to "Room <number>". */
+  roomName?: string;
   teacherId?: string;
   teacherName?: string;
   /** Set by the AI import when a field was uncertain. */
@@ -65,11 +67,25 @@ export function isValidTimeString(s: unknown): s is string {
   return typeof s === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(s);
 }
 
-/** Room number, or null when it is outside the institute's configured range. */
-export function clampRoomNumber(raw: unknown, policy: SchedulePolicy = getSchedulePolicy()): number | null {
+/**
+ * Room number, or null when it is not a room a class can be booked into.
+ *
+ * `bookable` is the organization's room list — its switched-on rooms, from
+ * `core/config/scheduleRooms.ts` (`bookableRoomNumbers`). Every write path
+ * passes it, so a room added on the Schedule page (12, 13, …) is accepted and a
+ * switched-off one is not. The policy's numeric range is only the fallback for
+ * a caller with no list to hand.
+ */
+export function clampRoomNumber(
+  raw: unknown,
+  bookable?: ReadonlySet<number> | null,
+  policy: SchedulePolicy = getSchedulePolicy()
+): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
   const n = Number(raw);
   if (!Number.isFinite(n)) return null;
   const rounded = Math.round(n);
+  if (bookable) return bookable.has(rounded) ? rounded : null;
   const { min, max } = policy.roomNumberRange;
   return rounded >= min && rounded <= max ? rounded : null;
 }
@@ -114,7 +130,7 @@ export function sessionLabel(s: ScheduleSession): string {
  * re-imported or re-reviewed, and when a row is compared against its own
  * persisted copy. Never a conflict.
  */
-function isSameSession(a: ScheduleSession, b: ScheduleSession): boolean {
+export function isSameSession(a: ScheduleSession, b: ScheduleSession): boolean {
   if (!sameClass(a, b)) return false;
   const as = batchSet(a);
   const bs = batchSet(b);
@@ -184,7 +200,7 @@ export function findSessionConflicts(
         tempId: entry.tempId,
         field: 'roomNumber',
         rule: 'roomDoubleBooking',
-        message: `Room ${entry.roomNumber} is already used by ${sessionLabel(other)} at an overlapping time (${other.startTimeSlot}-${other.endTimeSlot}).`,
+        message: `${entry.roomName || `Room ${entry.roomNumber}`} is already used by ${sessionLabel(other)} at an overlapping time (${other.startTimeSlot}-${other.endTimeSlot}).`,
       });
     }
 
@@ -232,7 +248,9 @@ export function validateSessionFields(
   if (entry.roomNumber === null) {
     push(issues, 'error', {
       tempId, field: 'roomNumber', rule: 'roomRange',
-      message: `Room number must be between ${policy.roomNumberRange.min} and ${policy.roomNumberRange.max}.`,
+      // Not "between 1 and 11" any more: the rooms are the institute's own
+      // list (Schedule page → Manage Rooms), and may be named rather than numbered.
+      message: 'Choose a room from the room list — this one is missing, unknown or switched off.',
     });
   }
 

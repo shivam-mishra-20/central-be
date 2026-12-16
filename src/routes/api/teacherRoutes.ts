@@ -1,4 +1,4 @@
-import { requireStaffPermission } from '../../middlewares/requirePermission';
+import { requireStaffPermission, staffHolds } from '../../middlewares/requirePermission';
 import { Router, Request, Response } from 'express';
 import User, { IUser } from '../../models/User';
 import Exam from '../../models/Exam';
@@ -14,6 +14,8 @@ import { buildClassVariants } from '../../utils/audienceTargeting';
 import { INSTITUTE_ACCOUNT_CLAUSE } from '../../utils/instituteAudience';
 import { tenantLookup } from '../../core/tenancy';
 import { tenantScope } from '../../core/tenancy';
+import { serviceRealm } from '../../core/realm/realm';
+import { accountFields } from '../../core/accounts/projection';
 import {
   generate as aiContentGenerate,
   listHistory as aiContentListHistory,
@@ -33,6 +35,26 @@ interface AuthRequest extends Request {
 }
 
 const router = Router();
+
+/**
+ * May this person see students here?
+ *
+ * On the platform the permission decides, so an institute's custom role can
+ * take the roster away from a teacher — or give it to someone who is not one.
+ * In the existing system it is the role, as it always was.
+ */
+async function mayReadStudents(req: AuthRequest, ...also: string[]): Promise<boolean> {
+  if (serviceRealm() === 'platform') return staffHolds(req, 'students.read', ...also);
+  return req.user?.role === 'teacher' || req.user?.role === 'admin';
+}
+
+/** `page` and `limit` as numbers; on the platform, within bounds (at most 200 rows). */
+function paging(query: Request['query']): { page: number; limit: number } {
+  const page = Number(query.page ?? 1);
+  const limit = Number(query.limit ?? 50);
+  if (serviceRealm() !== 'platform') return { page, limit };
+  return { page: Math.max(1, Math.floor(page) || 1), limit: Math.min(200, Math.max(1, Math.floor(limit) || 50)) };
+}
 
 // ── AI Content Generator (PPT / Question Paper / future tools) ──────────────
 // Unified endpoint; an optional uploaded file (PDF/PPTX/DOCX/image) routes
@@ -77,7 +99,7 @@ router.get('/profile', authMiddleware, async (req: AuthRequest, res: Response) =
     }
 
     const teacher = await User.findById(req.user._id)
-      .select('-password -passwordResetToken -passwordResetExpires')
+      .select(`${accountFields()} -passwordResetToken -passwordResetExpires`)
       .lean();
 
     return res.json(teacher);
@@ -90,7 +112,7 @@ router.get('/profile', authMiddleware, async (req: AuthRequest, res: Response) =
 // GET - Batches assigned to teacher with student counts
 router.get('/batches', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
-    if (req.user?.role !== 'teacher' && req.user?.role !== 'admin') {
+    if (!(await mayReadStudents(req))) {
       return res.status(403).json({ error: 'Access denied' });
     }
 
@@ -153,11 +175,12 @@ router.get('/batches', authMiddleware, async (req: AuthRequest, res: Response) =
 // GET - Students in assigned batches (read-only)
 router.get('/students', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
-    if (req.user?.role !== 'teacher' && req.user?.role !== 'admin') {
+    if (!(await mayReadStudents(req))) {
       return res.status(403).json({ error: 'Access denied' });
     }
 
-    const { batch, classLevel, page = 1, limit = 50, search } = req.query;
+    const { batch, classLevel, search } = req.query;
+    const { page, limit } = paging(req.query);
 
     const filter: any = {
       role: 'student',
@@ -185,14 +208,14 @@ router.get('/students', authMiddleware, async (req: AuthRequest, res: Response) 
       ];
     }
 
-    const skip = (Number(page) - 1) * Number(limit);
+    const skip = (page - 1) * limit;
 
     const [students, total] = await Promise.all([
       User.find(filter)
         .select('name email classLevel batch phone createdAt profileImage')
         .sort({ name: 1 })
         .skip(skip)
-        .limit(Number(limit))
+        .limit(limit)
         .lean(),
       User.countDocuments(filter)
     ]);
@@ -200,8 +223,8 @@ router.get('/students', authMiddleware, async (req: AuthRequest, res: Response) 
     return res.json({
       students,
       total,
-      page: Number(page),
-      totalPages: Math.ceil(total / Number(limit))
+      page,
+      totalPages: Math.ceil(total / limit)
     });
   } catch (error) {
     console.error('Error fetching students:', error);
@@ -261,11 +284,12 @@ router.get('/dashboard-stats', authMiddleware, async (req: AuthRequest, res: Res
 // GET - Performance reports for teacher's students
 router.get('/performance', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
-    if (req.user?.role !== 'teacher' && req.user?.role !== 'admin') {
+    if (!(await mayReadStudents(req, 'results.read'))) {
       return res.status(403).json({ error: 'Access denied' });
     }
 
-    const { batch, examId, page = 1, limit = 50 } = req.query;
+    const { batch, examId } = req.query;
+    const { page, limit } = paging(req.query);
 
     // Get exams created by this teacher
     const teacherExamIds = await Exam.find({ createdBy: req.user._id }).distinct('_id');
@@ -322,8 +346,8 @@ router.get('/performance', authMiddleware, async (req: AuthRequest, res: Respons
         }
       },
       { $sort: { avgScore: -1 } },
-      { $skip: (Number(page) - 1) * Number(limit) },
-      { $limit: Number(limit) }
+      { $skip: (page - 1) * limit },
+      { $limit: limit }
     ]);
 
     // Get batch-level stats
@@ -357,7 +381,7 @@ router.get('/performance', authMiddleware, async (req: AuthRequest, res: Respons
     return res.json({
       performance,
       batchStats,
-      page: Number(page)
+      page
     });
   } catch (error) {
     console.error('Error fetching performance:', error);
@@ -368,14 +392,16 @@ router.get('/performance', authMiddleware, async (req: AuthRequest, res: Respons
 // GET - Detailed student report with chapter-wise accuracy
 router.get('/student-report/:studentId', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
-    if (req.user?.role !== 'teacher' && req.user?.role !== 'admin') {
+    if (!(await mayReadStudents(req, 'results.read'))) {
       return res.status(403).json({ error: 'Access denied' });
     }
 
     const { studentId } = req.params;
 
     // Get student details
-    const student = await User.findById(studentId)
+    // On the platform this answers to a permission about STUDENTS, so another
+    // account's id is not found here.
+    const student = await User.findOne({ _id: studentId, ...(serviceRealm() === 'platform' ? { role: 'student' } : {}) })
       .select('name email phone classLevel batch profileImage')
       .lean();
 

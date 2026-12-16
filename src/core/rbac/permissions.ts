@@ -22,6 +22,9 @@ export const PERMISSIONS = [
   'roles.read', 'roles.create', 'roles.update', 'roles.delete',
 
   'students.read', 'students.create', 'students.update', 'students.delete', 'students.import',
+  // Taking the roster OUT of the system, as a file. Apart from students.read: a
+  // teacher looks students up all day and has no need to leave with the list.
+  'students.export',
   'teachers.read', 'teachers.create', 'teachers.update', 'teachers.delete',
 
   'classes.read', 'classes.manage',
@@ -132,6 +135,24 @@ export const LEGACY_ROLE_PERMISSIONS: Record<string, Permission[]> = {
     'syllabus.read',
   ],
 };
+
+/**
+ * What a teacher may do at an institute that started on the platform with
+ * these defaults (`Org.teacherPermissions: 'standard'`).
+ *
+ * The legacy list above is a transcription of one institute's habits: its
+ * teachers also delete students and manage each other's accounts. Nobody chose
+ * that for a new institute, so a new one starts without it and an administrator
+ * can grant it back with a custom role.
+ */
+export const STANDARD_TEACHER_PERMISSIONS: Permission[] = LEGACY_ROLE_PERMISSIONS.teacher.filter(
+  (p) => p !== 'students.delete' && p !== 'students.import' && !p.startsWith('teachers.'),
+);
+
+/** The teacher permissions an organization is on; an unmarked one keeps the legacy list. */
+export function teacherPermissionsFor(setting?: string | null): Permission[] {
+  return setting === 'standard' ? STANDARD_TEACHER_PERMISSIONS : LEGACY_ROLE_PERMISSIONS.teacher;
+}
 
 /**
  * System role templates seeded into every new organization.

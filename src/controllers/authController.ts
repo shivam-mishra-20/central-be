@@ -3,8 +3,7 @@ import { Request, Response } from 'express';
 import User from '../models/User';
 import { AuthPayload } from '../middlewares/authMiddleware';
 import { uploadToFirebase } from '../services/firebaseService';
-import { normalizeClassValue, toClassLabel } from '../config/studentBatchConfig';
-import { getStudentBatchConfigFromDatabase, matchBatchName } from '../services/batchConfigService';
+import { getStudentBatchConfigFromDatabase, resolveStudentClassAndBatch } from '../services/batchConfigService';
 import { putPublicTenantAsset } from '../core/storage/storageService';
 import { grantSession, sessionRefusalFor, wantsRefreshSession } from '../core/auth/sessionGrant';
 import { serviceRealm } from '../core/realm/realm';
@@ -22,26 +21,6 @@ const normalizeRegistrationSource = (value: unknown): 'website' | 'app' | 'unkno
   if (source === 'website' || source === 'web') return 'website';
   if (source === 'app' || source === 'mobile') return 'app';
   return 'unknown';
-};
-
-const resolveStudentClassAndBatch = async (classLevelInput?: string, batchInput?: string): Promise<{ classLevel: string; batch: string }> => {
-  const normalizedClass = normalizeClassValue(classLevelInput);
-  if (!normalizedClass) {
-    throw new Error('Student class must be between 7 and 12');
-  }
-
-  const config = await getStudentBatchConfigFromDatabase();
-  const allowedBatches = config.batchRules[normalizedClass] || [];
-  if (allowedBatches.length === 0) {
-    return { classLevel: toClassLabel(normalizedClass), batch: '' };
-  }
-
-  const matchedBatch = matchBatchName(batchInput, allowedBatches);
-  if (!matchedBatch) {
-    throw new Error(`Invalid batch for Class ${normalizedClass}. Allowed: ${allowedBatches.join(', ')}`);
-  }
-
-  return { classLevel: toClassLabel(normalizedClass), batch: matchedBatch };
 };
 
 export const publicStudentBatchConfig = async (_req: Request, res: Response) => {
@@ -331,6 +310,13 @@ export const login = async (req: Request, res: Response) => {
       return res.status(403).json({
         message: 'Your account registration was rejected. Please contact support.',
         status: 'rejected',
+      });
+    }
+    if (user.archivedAt) {
+      return res.status(403).json({
+        message: 'This account is no longer active. Please contact your institute.',
+        status: 'archived',
+        code: 'ACCOUNT_ARCHIVED',
       });
     }
 

@@ -25,7 +25,7 @@
 
 import { currentOrgId, withoutTenantScope } from '../tenancy/context';
 import { tenantScope, type TenantFilter } from '../tenancy/queryScope';
-import { SUPPORTED_CLASS_VALUES } from '../../config/studentBatchConfig';
+import { SUPPORTED_CLASS_VALUES, normalizeClassValue, toClassLabel } from '../../config/studentBatchConfig';
 import { CURRICULUM_SUBJECTS } from '../../config/subjects';
 import { ROOMS, ROOM_CAPACITY } from '../../models/RoomAllocation';
 
@@ -262,4 +262,47 @@ export function resolveClassKey(
   }
 
   return null;
+}
+
+type ClassConfiguration = Pick<OrgConfiguration, 'classLevels' | 'usingDefaults'>;
+
+/**
+ * The organization's class level that a person's spelling names, or null.
+ *
+ * An organization with no class levels of its own — every account of the
+ * existing system, and any institute that has not configured classes — keeps
+ * `normalizeClassValue` exactly: it accepts "11th", "Class-11" and " XI 11 ",
+ * which `resolveClassKey` alone does not.
+ *
+ * One that has configured its classes is matched against those. An ordinary
+ * spelling of a number ("10th", "Class-10", "Std 10") still finds class "10"
+ * when the institute has one, as it did before; a number buried in some other
+ * name ("Dropper 12") is not taken for class 12.
+ */
+export function matchClassLevel(
+  input: string | null | undefined,
+  configuration: ClassConfiguration,
+): ResolvedClassLevel | null {
+  const { classLevels, usingDefaults } = configuration;
+  const find = (key: string | null | undefined) => (key && classLevels.find((level) => level.key === key)) || null;
+
+  if (usingDefaults.classLevels) return find(normalizeClassValue(input ?? undefined));
+
+  const direct = find(resolveClassKey(input, classLevels));
+  if (direct) return direct;
+  const number = String(input ?? '').trim().match(/^(?:(?:class|std|standard|grade)[\s.-]*)?0*(\d{1,2})(?:st|nd|rd|th)?$/i)?.[1];
+  return number ? find(resolveClassKey(number, classLevels) ?? resolveClassKey(`class ${number}`, classLevels)) : null;
+}
+
+/**
+ * How a class is written on a student's record.
+ *
+ * `Class 11` for a numbered class — the format every existing record has. Any
+ * other class is written as its KEY ("dropper"), not its label: exams,
+ * homework and timetables store the key the client's picker sends, and they
+ * find their students by comparing it with this value. A label would match
+ * none of them, and would go stale the first time the class was renamed.
+ */
+export function storedClassValue(level: ResolvedClassLevel): string {
+  return /^\d{1,2}$/.test(level.key) ? toClassLabel(level.key) : level.key;
 }

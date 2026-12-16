@@ -27,11 +27,18 @@
  * selections live in `learnerProfile`. So even a query this helper was never
  * applied to cannot match a learner *by class or batch*. This filter is the
  * second line of defence, not the only one.
+ *
+ * ── Archived students ───────────────────────────────────────────────────────
+ * Archiving (platform only, core/students) takes a student out of the same
+ * lists while keeping their class and batch on the record, so here the filter
+ * is the ONLY defence. `null` also matches documents without the field: every
+ * account of the existing system, and everyone who was never archived.
  */
 
 /** Matches institute students only. Legacy rows (no accountType) are included. */
 export const INSTITUTE_ACCOUNT_CLAUSE = {
   accountType: { $ne: 'PUBLIC_LEARNER' as const },
+  archivedAt: null,
 };
 
 /**
@@ -42,7 +49,7 @@ export const INSTITUTE_ACCOUNT_CLAUSE = {
  */
 export function instituteStudentFilter<T extends Record<string, any>>(
   extra?: T,
-): { role: 'student'; accountType: { $ne: 'PUBLIC_LEARNER' } } & T {
+): { role: 'student'; accountType: { $ne: 'PUBLIC_LEARNER' }; archivedAt: null } & T {
   return {
     role: 'student',
     ...INSTITUTE_ACCOUNT_CLAUSE,
@@ -57,8 +64,7 @@ export function instituteStudentFilter<T extends Record<string, any>>(
  * used across this codebase.
  */
 export function applyInstituteAudience<T extends Record<string, any>>(query: T): T {
-  (query as any).accountType = { $ne: 'PUBLIC_LEARNER' };
-  return query;
+  return Object.assign(query, INSTITUTE_ACCOUNT_CLAUSE);
 }
 
 /** True when the given user document is a self-registered public learner. */

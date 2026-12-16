@@ -4,8 +4,8 @@
  *
  * ── What counts (the canonical rules; docs/subscriptions-plan.md) ───────────
  *   students         users with role 'student', status 'approved', not a
- *                    PUBLIC_LEARNER, in the organization. Pending and rejected
- *                    accounts hold no seat. An invited account holds one.
+ *                    PUBLIC_LEARNER, in the organization. Pending, rejected
+ *                    and archived accounts hold no seat. An invited one does.
  *   teachers         users with role 'teacher', status 'approved'.
  *   admins           users with role 'admin', status 'approved'.
  *   appBuildsMonthly app builds started this calendar month (IST) that are
@@ -101,7 +101,8 @@ export class PlanLimitReached extends Error {
   ) {
     super(
       `Your plan allows ${limit} ${limit === 1 ? NOUN[resource][0] : NOUN[resource][1]}, and ${current} ${current === 1 ? 'is' : 'are'} in use. ` +
-        'Free one up, or ask the platform team to upgrade the plan.',
+        (requested > 1 ? `This needs ${requested} more. Free some up` : 'Free one up') +
+        ', or ask the platform team to upgrade the plan.',
     );
     this.name = 'PlanLimitReached';
   }
@@ -137,9 +138,9 @@ export function sendUsageError(res: Response, error: unknown): boolean {
 
 // ── Rules ──────────────────────────────────────────────────────────────────
 
-/** The seat a user occupies, or null (pending, rejected, parent, public learner). */
-export function seatOf(user: { role?: string | null; status?: string | null; accountType?: string | null }): SeatResource | null {
-  if (user.status !== 'approved') return null;
+/** The seat a user occupies, or null (pending, rejected, archived, parent, public learner). */
+export function seatOf(user: { role?: string | null; status?: string | null; accountType?: string | null; archivedAt?: unknown }): SeatResource | null {
+  if (user.status !== 'approved' || user.archivedAt) return null;
   if (user.role === 'student') return user.accountType === 'PUBLIC_LEARNER' ? null : 'students';
   if (user.role === 'teacher') return 'teachers';
   if (user.role === 'admin') return 'admins';
@@ -171,6 +172,7 @@ function seatFilter(orgId: string, resource: SeatResource): Record<string, unkno
     orgId: { $in: orgForms(orgId) },
     role,
     status: 'approved',
+    archivedAt: null, // or no such field
     ...(resource === 'students' ? { accountType: { $ne: 'PUBLIC_LEARNER' } } : {}),
   };
 }
@@ -275,13 +277,15 @@ export interface CapacityInput<T> {
   resource: CountedResource;
   /** The user that would take the seat, when it already exists (approve, role change). */
   subjectId?: string;
+  /** How many seats `run` takes, when it is more than one. There is room for all of them, or none is taken. */
+  count?: number;
   run: () => Promise<T>;
   /** What to do instead of refusing when there is no room (e.g. register as pending). */
   onFull?: (state: { limit: number; current: number }) => Promise<T>;
 }
 
 /**
- * Run `run` only if the organization has room for one more `resource`.
+ * Run `run` only if the organization has room for one more `resource` (or `count` more).
  *
  * Re-running for something that already holds its seat (approving an approved
  * user, a retried request) is not a second seat: it runs without counting.
@@ -300,9 +304,10 @@ export async function withCapacity<T>(input: CapacityInput<T>): Promise<T> {
       return await input.run();
     }
     const current = await currentUsage(orgId, resource, { excludeUserId: input.subjectId });
-    if (current + 1 > limit) {
+    const wanted = input.count ?? 1;
+    if (current + wanted > limit) {
       if (input.onFull) return await input.onFull({ limit, current });
-      throw new PlanLimitReached(resource, limit, current);
+      throw new PlanLimitReached(resource, limit, current, wanted);
     }
     return await input.run();
   } finally {

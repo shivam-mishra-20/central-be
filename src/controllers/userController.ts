@@ -2,14 +2,13 @@ import { Request, Response } from 'express';
 import User, { IUser, UserRole } from '../models/User';
 import { logAudit } from '../utils/logger';
 import { INSTITUTE_ACCOUNT_CLAUSE, instituteStudentFilter } from '../utils/instituteAudience';
-import { currentTenantOrgId, requireTenantScope, tenantScope, withoutTenantScope } from '../core/tenancy';
+import { currentTenantOrgId, requireTenantScope } from '../core/tenancy';
+import { STUDENT_ARCHIVED, accountFields } from '../core/accounts/projection';
+import { sendAccountKeyTaken, sendDuplicateAccountKey, takenAnywhere } from '../core/accounts/uniqueness';
 import { auditRefusal, seatOf, sendUsageError, withCapacity, type SeatResource } from '../core/subscriptions/usage';
 import { holdsAny } from '../middlewares/requirePermission';
-import { getOrgConfiguration, resolveClassKey } from '../core/config/orgConfig';
-import {
-	normalizeClassValue,
-	toClassLabel,
-} from '../config/studentBatchConfig';
+import { getOrgConfiguration, resolveClassKey, storedClassValue } from '../core/config/orgConfig';
+import { getStudentBatchConfigFromDatabase, resolveStudentClassAndBatch } from '../services/batchConfigService';
 
 /**
  * Escape a caller-supplied value for safe inclusion in a RegExp.
@@ -42,62 +41,13 @@ export async function mayActOn(
 	return holdsAny(req, `users.${action}`, `students.${action}`);
 }
 
-/**
- * Is this value already taken by ANY account on the platform?
- *
- * Email and empCode are unique across the whole platform (a global index), so
- * the check has to look everywhere — and may then name the holder only when
- * they are in the caller's own organization. Naming another organization's
- * user would disclose them.
- */
-export async function takenAnywhere(
-	field: 'email' | 'empCode',
-	value: string,
-	exceptId?: string,
-): Promise<{ name?: string } | null> {
-	const found = (await withoutTenantScope(`users:unique-${field}`, async () =>
-		User.findOne({ [field]: value }).select('name orgId').lean(),
-	)) as { _id: unknown; name?: string; orgId?: string } | null;
-	if (!found || (exceptId && String(found._id) === exceptId)) return null;
-	const mine = await User.exists({ _id: found._id, ...tenantScope() });
-	return { name: mine ? found.name : undefined };
-}
-
-import {
-	getStudentBatchConfigFromDatabase,
-	matchBatchName,
-} from '../services/batchConfigService';
-
-export async function resolveStudentClassAndBatch(classLevelInput?: string, batchInput?: string): Promise<{ classLevel: string; batch: string }> {
-	const normalizedClass = normalizeClassValue(classLevelInput);
-	if (!normalizedClass) {
-		throw new Error('Student class must be between 7 and 12');
-	}
-
-	const config = await getStudentBatchConfigFromDatabase();
-	const allowedBatches = config.batchRules[normalizedClass] || [];
-	if (allowedBatches.length === 0) {
-		return { classLevel: toClassLabel(normalizedClass), batch: '' };
-	}
-
-	const matchedBatch = matchBatchName(batchInput, allowedBatches);
-	if (!matchedBatch) {
-		throw new Error(`Invalid batch for Class ${normalizedClass}. Allowed: ${allowedBatches.join(', ')}`);
-	}
-
-	return {
-		classLevel: toClassLabel(normalizedClass),
-		batch: matchedBatch,
-	};
-}
-
 // Admin-only: Get pending user registrations
 export const adminGetPendingUsers = async (req: Request, res: Response) => {
 	try {
 		// Parents are not approved here. A parent's account opens when an
 		// administrator confirms their link to a student (/api/guardian-links),
 		// which is the decision that actually matters — see core/guardians.
-		const pendingUsers = await User.find({ ...requireTenantScope('users:pending'), status: 'pending', role: { $ne: 'parent' } }).select('-password').sort({ createdAt: -1 });
+		const pendingUsers = await User.find({ ...requireTenantScope('users:pending'), status: 'pending', role: { $ne: 'parent' } }).select(accountFields()).sort({ createdAt: -1 });
 		res.json(pendingUsers);
 	} catch (err) {
 		res.status(500).json({ message: 'Server error' });
@@ -180,7 +130,7 @@ export const adminGetRegistrationRecords = async (req: Request, res: Response) =
 
 		const max = Math.min(Math.max(Number(limit) || 0, 0), 200);
 		const query = User.find(filter)
-			.select('-password')
+			.select(accountFields())
 			.sort({ createdAt: -1 });
 		if (max) query.limit(max);
 		const users = await query;
@@ -219,15 +169,19 @@ export const adminApproveUser = async (req: Request, res: Response) => {
 		// Check empCode uniqueness
 		const existingEmp = await takenAnywhere('empCode', sanitizedEmpCode);
 		if (existingEmp) {
-			return res.status(400).json({
-				message: existingEmp.name
+			return sendAccountKeyTaken(
+				res,
+				'empCode',
+				400,
+				existingEmp.name
 					? `Code "${sanitizedEmpCode}" is already assigned to ${existingEmp.name}`
 					: `Code "${sanitizedEmpCode}" is already in use.`,
-			});
+			);
 		}
 
 		const user = await User.findOne({ _id: req.params.id, ...scope });
 		if (!user) return res.status(404).json({ message: 'User not found' });
+		if (user.archivedAt) return res.status(409).json(STUDENT_ARCHIVED);
 
 		user.status = 'approved';
 		user.empCode = sanitizedEmpCode;
@@ -249,6 +203,7 @@ export const adminApproveUser = async (req: Request, res: Response) => {
 				await auditRefusal(currentTenantOrgId(), (req as any).user?.id, limitError);
 				return;
 			}
+			if (sendDuplicateAccountKey(res, limitError, 400)) return;
 			throw limitError;
 		}
 		
@@ -265,6 +220,7 @@ export const adminRejectUser = async (req: Request, res: Response) => {
 		const user = await User.findOne({ _id: req.params.id, ...requireTenantScope('users:reject') });
 		if (!user) return res.status(404).json({ message: 'User not found' });
 		
+		if (user.archivedAt) return res.status(409).json(STUDENT_ARCHIVED);
 		user.status = 'rejected';
 		await user.save();
 		
@@ -325,12 +281,12 @@ export const adminCreateUser = async (req: Request, res: Response) => {
 	const sanitizedEmpCode = empCode ? empCode.trim() : undefined;
 
 	const existingEmail = await takenAnywhere('email', lcEmail);
-		if (existingEmail) return res.status(400).json({ message: 'Email already in use' });
+		if (existingEmail) return sendAccountKeyTaken(res, 'email', 400, 'Email already in use');
 
 		// Check empCode uniqueness
 		if (sanitizedEmpCode) {
 			const existingEmp = await takenAnywhere('empCode', sanitizedEmpCode);
-			if (existingEmp) return res.status(400).json({ message: 'empCode already in use by another user' });
+			if (existingEmp) return sendAccountKeyTaken(res, 'empCode', 400, 'empCode already in use by another user');
 		}
 
 	// An admin-created account is approved, so it takes a seat — inside the
@@ -357,6 +313,7 @@ export const adminCreateUser = async (req: Request, res: Response) => {
 			await auditRefusal(currentTenantOrgId(), currentUser?.id, limitError);
 			return;
 		}
+		if (sendDuplicateAccountKey(res, limitError, 400)) return;
 		throw limitError;
 	}
 		await logAudit(currentUser.id, 'admin.user.create', String(user._id), { name, email: lcEmail, role, empCode: sanitizedEmpCode });
@@ -403,10 +360,11 @@ export const adminListUsers = async (req: Request, res: Response) => {
 			const resolved = resolveClassKey(classLevel, classLevels);
 			const level = resolved ? classLevels.find((c) => c.key === resolved) : undefined;
 			// Every spelling this organization recognises for the level, so the
-			// "11" / "Class 11" split already in production keeps matching.
+			// "11" / "Class 11" split already in production keeps matching — and the
+			// one student records carry, whatever the institute calls the class.
 			const spellings = Array.from(
 				new Set(
-					[resolved, level?.label, ...(level?.aliases ?? []), classLevel].filter(
+					[resolved, level?.label, ...(level?.aliases ?? []), level && storedClassValue(level), classLevel].filter(
 						(value): value is string => Boolean(value),
 					),
 				),
@@ -416,7 +374,7 @@ export const adminListUsers = async (req: Request, res: Response) => {
 			};
 		}
 		if (batch) filter.batch = String(batch).trim();
-		const users = await User.find(filter).select('-password');
+		const users = await User.find(filter).select(accountFields());
 		res.json(users);
 	} catch (err) {
 		res.status(500).json({ message: 'Server error' });
@@ -426,7 +384,7 @@ export const adminListUsers = async (req: Request, res: Response) => {
 // Admin-only: Get single user
 export const adminGetUser = async (req: Request, res: Response) => {
 	try {
-		const user = await User.findOne({ _id: req.params.id, ...requireTenantScope('users:get') }).select('-password');
+		const user = await User.findOne({ _id: req.params.id, ...requireTenantScope('users:get') }).select(accountFields());
 		if (!user) return res.status(404).json({ message: 'User not found' });
 		if (!(await mayActOn(req, user.role, 'read'))) {
 			return res.status(403).json({ message: 'You do not have permission to view this account', code: 'PERMISSION_DENIED' });
@@ -457,6 +415,8 @@ export const adminUpdateUser = async (req: Request, res: Response) => {
 			});
 		}
 		
+		if (user.archivedAt) return res.status(409).json(STUDENT_ARCHIVED);
+
 		const oldName = user.name;
 		const currentClass = (user as any).classLevel;
 		const currentRoleBeforeEdit = user.role;
@@ -496,17 +456,20 @@ export const adminUpdateUser = async (req: Request, res: Response) => {
 			const sanitizedEmpCode = empCode.trim();
 			const existing = await takenAnywhere('empCode', sanitizedEmpCode, String(user._id));
 			if (existing) {
-				return res.status(400).json({
-					message: existing.name
+				return sendAccountKeyTaken(
+					res,
+					'empCode',
+					400,
+					existing.name
 						? `empCode ${sanitizedEmpCode} is already assigned to ${existing.name}`
 						: `empCode ${sanitizedEmpCode} is already in use.`,
-				});
+				);
 			}
 			user.empCode = sanitizedEmpCode;
 		}
 		if (email && email.toLowerCase() !== user.email) {
 			const takenEmail = await takenAnywhere('email', email.toLowerCase(), String(user._id));
-			if (takenEmail) return res.status(400).json({ message: 'Email already in use' });
+			if (takenEmail) return sendAccountKeyTaken(res, 'email', 400, 'Email already in use');
 			user.email = email.toLowerCase();
 		}
 
@@ -530,6 +493,7 @@ export const adminUpdateUser = async (req: Request, res: Response) => {
 				await auditRefusal(currentTenantOrgId(), currentUser?.id, limitError);
 				return;
 			}
+			if (sendDuplicateAccountKey(res, limitError, 400)) return;
 			throw limitError;
 		}
 		await logAudit(currentUser.id, 'admin.user.update', String(user._id), { name, email, role, classLevel, batch, empCode: user.empCode });
@@ -659,7 +623,7 @@ export const updateProfile = async (req: Request, res: Response) => {
 		await logAudit(userId, 'user.profile.update', userId, { name, phone });
 		
     // Return updated user object without password
-		const updatedUser = await User.findById(userId).select('-password');
+		const updatedUser = await User.findById(userId).select(accountFields());
 		res.json(updatedUser);
 	} catch (err) {
     console.error('Update Profile Error:', err);

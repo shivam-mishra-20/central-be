@@ -192,8 +192,8 @@ function principalContext(
  *
  * So when a user HAS assigned roles, the role those checks see is the highest
  * legacy role their permissions fully justify, never higher than the account's
- * own: `admin` only with every permission, `teacher` only with every teacher
- * permission, otherwise `student` — the least-privileged branch in every
+ * own: `admin` only with every permission, `teacher` only with every permission
+ * a teacher has in that organization, otherwise `student` — the least-privileged branch in every
  * legacy handler. What they may legitimately do beyond that is reached through
  * routes guarded by `requirePermission`, which read the permissions directly.
  * A user with NO assigned roles is unchanged: the legacy bridge grants exactly
@@ -204,7 +204,7 @@ export function effectiveLegacyRole(stored: string | undefined, access: Resolved
   const holdsAll = (list: readonly string[]) => list.every((p) => access.permissions.has(p));
   if (stored === 'parent') return 'parent';
   if (stored === 'admin' && holdsAll(PERMISSIONS)) return 'admin';
-  if ((stored === 'admin' || stored === 'teacher') && holdsAll(LEGACY_ROLE_PERMISSIONS.teacher)) return 'teacher';
+  if ((stored === 'admin' || stored === 'teacher') && holdsAll(access.teacherPermissions ?? LEGACY_ROLE_PERMISSIONS.teacher)) return 'teacher';
   return 'student';
 }
 
@@ -231,15 +231,18 @@ async function applyAccess(req: Request, user: Record<string, unknown>, orgId: s
  *              password change, a reset, "sign out everywhere"). A token that
  *              predates `tv` is honoured only while the user has never been
  *              revoked, so no active user is signed out by this change.
- *   disabled   The account was rejected.
+ *   disabled   The account was rejected, or its student archived.
  */
-export function credentialRefusal(decoded: { tv?: unknown }, user: { tokenVersion?: unknown; status?: unknown }): Refusal | null {
+export function credentialRefusal(
+  decoded: { tv?: unknown },
+  user: { tokenVersion?: unknown; status?: unknown; archivedAt?: unknown },
+): Refusal | null {
   const current = Number(user.tokenVersion ?? 0) || 0;
   const presented = typeof decoded.tv === 'number' ? decoded.tv : null;
   if (presented === null ? current > 0 : presented !== current) {
     return { status: 401, message: 'This session has been signed out. Please sign in again.', code: 'SESSION_REVOKED' };
   }
-  if (user.status === 'rejected') {
+  if (user.status === 'rejected' || user.archivedAt) {
     return { status: 401, message: 'This account is not active.', code: 'ACCOUNT_DISABLED' };
   }
   return null;
@@ -373,7 +376,7 @@ export const authMiddleware = async (req: Request, res: Response, next: NextFunc
     const User = require('../models/User').default;
     const user = await withoutTenantScope('auth:principal', async () =>
       User.findById(decoded.id)
-        .select('name role email classLevel batch firebaseUid status roleIds orgId accountType tokenVersion')
+        .select('name role email classLevel batch firebaseUid status roleIds orgId accountType tokenVersion archivedAt')
         .lean(),
     );
     
@@ -492,7 +495,7 @@ export const optionalAuthMiddleware = async (
     // Unscoped, by the signed id — see authMiddleware.
     const user = await withoutTenantScope('auth:principal', async () =>
       User.findById(decoded.id)
-        .select('name role email classLevel batch firebaseUid status roleIds orgId accountType tokenVersion')
+        .select('name role email classLevel batch firebaseUid status roleIds orgId accountType tokenVersion archivedAt')
         .lean(),
     );
 

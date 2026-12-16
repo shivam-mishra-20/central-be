@@ -35,7 +35,7 @@ export interface ISchedule extends Document {
   classLevel: string;
   batch?: string;
   batches?: string[];
-  roomNumber: number; // 1-11
+  roomNumber: number; // a room's permanent number — see core/config/scheduleRooms.ts
   // Instructor (String to support both Firebase IDs and MongoDB ObjectIds)
   teacherId?: string;
   teacherName?: string; // Denormalized for quick display
@@ -63,7 +63,10 @@ const scheduleSchema = new Schema<ISchedule>({
   classLevel: { type: String, required: true, index: true },
   batch: { type: String, default: '', index: true },
   batches: [{ type: String, index: true }],
-  roomNumber: { type: Number, min: 1, max: 11, required: true },
+  // No `max`: rooms are the institute's own list (12, 13, … once added on the
+  // Schedule page). Whether a number is a real, switched-on room is checked by
+  // the routes against that list, which a schema constant cannot know.
+  roomNumber: { type: Number, min: 1, required: true },
   teacherId: { type: String }, // String for Firebase ID compatibility
   teacherName: { type: String },
   students: [{ type: String }], // String array for Firebase ID compatibility

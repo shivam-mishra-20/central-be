@@ -331,6 +331,30 @@ $env:PLATFORM_BOOTSTRAP_ACK = "I am creating a platform owner account"
 npx ts-node --transpile-only scripts/bootstrap-platform-owner.ts --production
 ```
 
+### Another owner, when nobody can sign in
+
+The script above refuses once an owner exists. This one adds an owner beside the
+existing ones and changes none of them. It writes to `PLATFORM_MONGODB_URI`, whose
+database name has to be typed. The password (at least 6 characters) is asked for
+once and shows on screen as you type it, so nobody should be watching:
+
+```powershell
+npx ts-node --transpile-only scripts/create-console-owner.ts --database <platform database name> --email you@example.com --name "Your Name"
+```
+
+While somebody can still sign in, add staff in the console instead.
+
+### A local console with a test login
+
+```powershell
+npm run console:local
+```
+
+Starts a database of its own, this backend and `../platform-console` on port 3100,
+and prints an owner's email and password. It reads nothing from `.env` and cannot
+reach a real database. Ctrl+C stops it and deletes its data. Stop any other console
+on port 3100 first.
+
 ---
 
 ## 6. The tenant web client

@@ -9,7 +9,10 @@
  *
  *   · the ward's STUDENT CODE — the `empCode` an administrator assigns when a
  *     student is approved (it is the roll number printed on exam seating);
- *   · the ward's REGISTERED PHONE NUMBER — the one on the student's account.
+ *   · the ward's REGISTERED PHONE NUMBER — a guardian's, as the institute
+ *     recorded it. Only where it has recorded none is it the number on the
+ *     student's own account: that one the student can change, and so could let
+ *     in anyone they gave their code to.
  *
  * Both must match ONE approved student in THIS organization. Knowing a code is
  * not enough (codes are printed on seating charts); knowing a phone number is
@@ -26,7 +29,8 @@
  * Exactly two things, both through this module: the list of wards whose links
  * are VERIFIED, and a verified ward's PUBLISHED results. Every read re-checks
  * the link in the parent's own organization; a student id in a URL is a
- * question, never an authorization.
+ * question, never an authorization. An archived student is closed to their
+ * parents too; the link stays, and works again once the student is restored.
  */
 
 import mongoose from 'mongoose';
@@ -68,12 +72,13 @@ export async function findWardByCredentials(
   if (!code || code.length > 64 || !phone) return null;
 
   const student = await withoutTenantScope('guardian:find-ward', async () =>
-    User.findOne({ orgId, role: 'student', status: 'approved', empCode: code })
-      .select('_id name phone')
+    User.findOne({ orgId, role: 'student', status: 'approved', archivedAt: null, empCode: code })
+      .select('_id name phone guardians')
       .lean(),
   );
   if (!student) return null;
-  if (phoneKey((student as { phone?: string }).phone) !== phone) return null;
+  const recorded = (student.guardians ?? []).map((g) => phoneKey(g.phone)).filter(Boolean);
+  if (!(recorded.length ? recorded : [phoneKey(student.phone)]).includes(phone)) return null;
   const found = student as unknown as { _id: mongoose.Types.ObjectId; name: string };
   return { _id: found._id, name: found.name };
 }
@@ -135,7 +140,7 @@ export async function verifyLink(orgId: string, linkId: string, actor: LinkActor
     }
     const [parent, student] = await Promise.all([
       User.findOne({ _id: link.parentId, orgId, role: 'parent' }).select('_id status'),
-      User.findOne({ _id: link.studentId, orgId, role: 'student' }).select('_id status').lean(),
+      User.findOne({ _id: link.studentId, orgId, role: 'student', archivedAt: null }).select('_id status').lean(),
     ]);
     if (!parent || !student) throw new GuardianLinkError('INVALID_STATE', 409, 'The parent or student is no longer part of this organization.');
 
@@ -202,7 +207,7 @@ export async function wardsOf(orgId: string, parentId: string) {
   return withoutTenantScope('guardian:wards', async () => {
     const links = await GuardianLink.find({ orgId, parentId, status: { $in: ['verified', 'pending'] } }).lean();
     const verifiedIds = links.filter((l) => l.status === 'verified').map((l) => l.studentId);
-    const students = await User.find({ _id: { $in: verifiedIds }, orgId, role: 'student' })
+    const students = await User.find({ _id: { $in: verifiedIds }, orgId, role: 'student', archivedAt: null })
       .select('name classLevel batch')
       .lean();
     return {
@@ -221,12 +226,8 @@ export async function wardsOf(orgId: string, parentId: string) {
  * unverified, revoked, foreign or invented student id all get the same 404.
  */
 export async function wardResults(orgId: string, parentId: string, studentId: string) {
-  if (!mongoose.isValidObjectId(studentId)) {
-    throw new GuardianLinkError('WARD_NOT_VERIFIED', 404, 'No such ward.');
-  }
+  await verifiedWard(orgId, parentId, studentId);
   return withoutTenantScope('guardian:ward-results', async () => {
-    const link = await GuardianLink.findOne({ orgId, parentId, studentId, status: 'verified' }).lean();
-    if (!link) throw new GuardianLinkError('WARD_NOT_VERIFIED', 404, 'No such ward.');
     const attempts = await Attempt.find({ userId: studentId, orgId, resultPublished: true })
       .select('examId percentage submittedAt status')
       .populate({ path: 'examId', select: 'title classLevel sections subject meta' })
@@ -269,7 +270,7 @@ async function verifiedWard(orgId: string, parentId: string, studentId: string) 
   const student = await withoutTenantScope('guardian:verified-ward', async () => {
     const link = await GuardianLink.findOne({ orgId, parentId, studentId, status: 'verified' }).lean();
     if (!link) return null;
-    return User.findOne({ _id: studentId, orgId, role: 'student' }).select('name classLevel batch').lean();
+    return User.findOne({ _id: studentId, orgId, role: 'student', archivedAt: null }).select('name classLevel batch').lean();
   });
   if (!student) throw new GuardianLinkError('WARD_NOT_VERIFIED', 404, 'No such ward.');
   return student as { _id: unknown; name?: string; classLevel?: string; batch?: string };

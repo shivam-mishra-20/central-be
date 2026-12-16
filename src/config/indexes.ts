@@ -5,7 +5,8 @@
 
 import mongoose from 'mongoose';
 import { databaseNameOf, isLegacyDatabase } from '../core/tenancy/dataSource';
-import User from '../models/User';
+import User, { USER_CODE_INDEX } from '../models/User';
+import { serviceRealm } from '../core/realm/realm';
 import Exam from '../models/Exam';
 import Attempt from '../models/Attempt';
 import Course from '../models/Course';
@@ -26,7 +27,12 @@ export async function createOptimalIndexes() {
     await User.collection.createIndex({ role: 1, status: 1 });
     await User.collection.createIndex({ classLevel: 1, batch: 1, role: 1 });
     await User.collection.createIndex({ firebaseUid: 1 }, { sparse: true });
-    await User.collection.createIndex({ empCode: 1 }, { unique: true, sparse: true });
+    if (serviceRealm() === 'platform') {
+      const { key, ...options } = USER_CODE_INDEX;
+      await User.collection.createIndex(key, options);
+    } else {
+      await User.collection.createIndex({ empCode: 1 }, { unique: true, sparse: true });
+    }
     console.log('✅ User indexes created');
 
     // Exam indexes
