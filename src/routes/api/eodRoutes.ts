@@ -2,11 +2,12 @@ import { requireTenantScope } from '../../core/tenancy';
 import { staffHolds } from '../../middlewares/requirePermission';
 import { Router, Request, Response } from 'express';
 import EOD from '../../models/EOD';
-import Schedule from '../../models/Schedule';
 import User from '../../models/User';
 import { authMiddleware } from '../../middlewares/authMiddleware';
 import mongoose from 'mongoose';
 import { TeacherEodReminderCron } from '../../services/TeacherEodReminderCron';
+import { getClassesForDate } from '../../services/schedule/classesForDate';
+import { parseDateInput, todayKey } from '../../utils/istDate';
 
 interface AuthRequest extends Request {
   user?: {
@@ -50,32 +51,21 @@ router.get('/scheduled-classes', authMiddleware, async (req: AuthRequest, res: R
       return res.status(403).json({ error: 'Access denied' });
     }
 
+    // The IST date asked for ("YYYY-MM-DD", or an older client's timestamp
+    // read as its IST day), or today in IST.
     const { date } = req.query;
-    const targetDate = date ? new Date(date as string) : new Date();
-    const dayOfWeek = targetDate.getDay();
+    const dateKey = date ? parseDateInput(date) : todayKey();
+    if (!dateKey) {
+      return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+    }
 
     const teacherId = req.user.firebaseUid || req.user._id;
 
-    // Find regular schedules for this day
-    const regularSchedules = await Schedule.find({
-      teacherId,
-      scheduleType: 'regular',
-      dayOfWeek,
-      isActive: true
-    }).sort({ startTimeSlot: 1 });
+    // This teacher's classes that day: the date's daily schedule if it has
+    // one, else the weekly timetable.
+    const day = await getClassesForDate({ dateKey, filters: { teacherId: String(teacherId) } });
 
-    // Find custom schedules for this specific date
-    const startOfDay = new Date(targetDate.setHours(0, 0, 0, 0));
-    const endOfDay = new Date(targetDate.setHours(23, 59, 59, 999));
-
-    const customSchedules = await Schedule.find({
-      teacherId,
-      scheduleType: 'custom',
-      date: { $gte: startOfDay, $lte: endOfDay },
-      isActive: true
-    }).sort({ startTimeSlot: 1 });
-
-    const allSchedules = [...regularSchedules, ...customSchedules].map(schedule => ({
+    const allSchedules = day.classes.map((schedule: any) => ({
       scheduleId: schedule._id,
       subject: schedule.subject,
       classLevel: schedule.classLevel,

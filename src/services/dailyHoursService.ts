@@ -23,6 +23,8 @@
  */
 
 import mongoose from 'mongoose';
+import { istEndOfDay, todayKey as istTodayKey } from '../utils/istDate';
+import { getClassesForDateRange, weeklyRowWindow, windowCovers } from './schedule/classesForDate';
 
 // ─── Interval primitives ─────────────────────────────────────────────────────
 
@@ -239,35 +241,29 @@ export class TeacherIdentityIndex {
 // ─── Schedule validity ───────────────────────────────────────────────────────
 
 /**
- * The dates a stored weekly slot actually applied to.
+ * The IST dates a stored weekly slot actually applied to.
  *
  * `from` falls back to `createdAt` when no `effectiveFrom` is set: a slot cannot
  * have applied before the row existed, and projecting today's timetable back
  * over past months would invent class hours that were never scheduled.
+ *
+ * The 'history' window of the shared schedule rule (classesForDate.ts), kept
+ * here under its old name for existing callers.
  */
 export function scheduleWindow(doc: {
   effectiveFrom?: Date | string | null;
   effectiveTo?: Date | string | null;
   createdAt?: Date | string | null;
 }): { from: string | null; to: string | null } {
-  return {
-    from: doc.effectiveFrom
-      ? toYMD(doc.effectiveFrom)
-      : doc.createdAt
-        ? toYMD(doc.createdAt)
-        : null,
-    to: doc.effectiveTo ? toYMD(doc.effectiveTo) : null,
-  };
+  return weeklyRowWindow(doc, 'history');
 }
 
-/** Whether a weekly slot's validity window covers a given local YYYY-MM-DD. */
+/** Whether a weekly slot's validity window covers a given IST YYYY-MM-DD. */
 export function scheduleAppliesOn(
   window: { from: string | null; to: string | null },
   dateKey: string
 ): boolean {
-  if (window.from && dateKey < window.from) return false;
-  if (window.to && dateKey > window.to) return false;
-  return true;
+  return windowCovers(window, dateKey);
 }
 
 // ─── Report shapes ───────────────────────────────────────────────────────────
@@ -440,7 +436,6 @@ export async function buildDailyHoursReport(options: DailyHoursOptions): Promise
   const User = require('../models/User').default;
   const Holiday = require('../models/Holiday').default;
   const Attendance = require('../models/Attendance').default;
-  const Schedule = require('../models/Schedule').default;
   const EOD = require('../models/EOD').default;
   // ── Query scope ───────────────────────────────────────────────────────────
   // Every query below spreads `...scope`. It is a TENANT BOUNDARY, not a
@@ -475,12 +470,12 @@ export async function buildDailyHoursReport(options: DailyHoursOptions): Promise
   const identity = new TeacherIdentityIndex(teachers);
   const objectIds = teachers.map((t: any) => t._id);
 
-  // Absent days are never "future absences", so attendance stops at today.
-  const todayEnd = new Date();
-  todayEnd.setHours(23, 59, 59, 999);
+  // Absent days are never "future absences", so attendance stops at the end
+  // of today in IST.
+  const todayEnd = istEndOfDay(istTodayKey());
   const effectiveTo = to > todayEnd ? todayEnd : to;
 
-  const [holidays, attRows, regularSchedules, customSchedules, eods] = await Promise.all([
+  const [holidays, attRows, scheduleDays, eods] = await Promise.all([
     Holiday.find({ ...scope, date: { $gte: from, $lte: to } }).lean(),
     // Same grouping the attendance admin views use: first punch of the day is
     // the clock-in, last is the clock-out.
@@ -502,27 +497,17 @@ export async function buildDailyHoursReport(options: DailyHoursOptions): Promise
         },
       },
     ]),
-    // Retired slots are included: a class that ran last term still happened, and
-    // `effectiveTo` bounds it to the dates it applied to.
-    Schedule.find({
-      ...scope,
-      scheduleType: 'regular',
-      $or: [{ isActive: true }, { effectiveTo: { $exists: true, $ne: null } }],
-    })
-      .select(
-        'subject classLevel batch batches roomNumber startTimeSlot endTimeSlot dayOfWeek teacherId teacherName scheduleType effectiveFrom effectiveTo createdAt'
-      )
-      .lean(),
-    Schedule.find({
-      ...scope,
-      scheduleType: 'custom',
-      date: { $gte: from, $lte: to },
-      $or: [{ isActive: true }, { effectiveTo: { $exists: true, $ne: null } }],
-    })
-      .select(
-        'subject classLevel batch batches roomNumber startTimeSlot endTimeSlot date teacherId teacherName scheduleType'
-      )
-      .lean(),
+    // Each date's classes by the shared rule: the date's daily (custom)
+    // schedule if it has one, else the weekly timetable. 'history' mode:
+    // retired weekly slots count for the dates they ran (`effectiveTo` bounds
+    // them), and `createdAt` stands in for a missing `effectiveFrom`.
+    getClassesForDateRange({
+      fromKey: toYMD(from),
+      toKey: toYMD(to),
+      mode: 'history',
+      select:
+        'subject classLevel batch batches roomNumber startTimeSlot endTimeSlot dayOfWeek date dateKey teacherId teacherName scheduleType effectiveFrom effectiveTo createdAt',
+    }),
     EOD.find({ ...scope, date: { $gte: from, $lte: to } })
       .select('teacherId teacherName date status submittedAt')
       .lean(),
@@ -594,21 +579,12 @@ export async function buildDailyHoursReport(options: DailyHoursOptions): Promise
     scheduleByKey.set(key, list);
   };
 
-  for (const doc of regularSchedules as any[]) {
-    const resolved = identity.resolve(doc.teacherId, doc.teacherName);
-    if (!resolved) continue;
-    const window = scheduleWindow(doc);
-    for (const date of dates) {
-      if (date.getDay() !== doc.dayOfWeek) continue;
-      const key = toYMD(date);
-      if (!scheduleAppliesOn(window, key)) continue;
-      push(resolved, key, doc);
+  for (const day of scheduleDays) {
+    for (const doc of day.classes as any[]) {
+      const resolved = identity.resolve(doc.teacherId, doc.teacherName);
+      if (!resolved) continue;
+      push(resolved, day.dateKey, doc);
     }
-  }
-  for (const doc of customSchedules as any[]) {
-    const resolved = identity.resolve(doc.teacherId, doc.teacherName);
-    if (!resolved) continue;
-    push(resolved, toYMD(doc.date), doc);
   }
 
   // ── EOD by user + day ─────────────────────────────────────────────────────
@@ -620,7 +596,7 @@ export async function buildDailyHoursReport(options: DailyHoursOptions): Promise
   }
 
   // ── Rows ──────────────────────────────────────────────────────────────────
-  const todayKey = toYMD(new Date());
+  const todayKey = istTodayKey();
   const rows: DailyHoursRow[] = [];
   for (const user of teachers as any[]) {
     const key = String(user._id);

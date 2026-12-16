@@ -6,7 +6,9 @@
  * for a substitute, or find someone for a doubt session).
  *
  * It is a VIEW over data that already exists and stores nothing:
- *   classes  — the day's `Schedule` rows (weekly `regular` + dated `custom`)
+ *   classes  — the day's classes from `getClassesForDate` (classesForDate.ts):
+ *              the date's daily (`custom`) schedule if it has one, else the
+ *              weekly (`regular`) timetable for that weekday
  *   leave    — approved `Leave` rows covering the date
  *   day off  — `Holiday` overrides, with Sunday off by default (the same
  *              calendar rule the Daily Working Hours report uses)
@@ -32,7 +34,9 @@
  * makes it cacheable.
  */
 
-import { TeacherIdentityIndex, parseDateOnly, timeToMinutes, toYMD } from '../dailyHoursService';
+import { TeacherIdentityIndex, timeToMinutes } from '../dailyHoursService';
+import { isDateKey, istEndOfDay, istStartOfDay, todayKey, weekdayOf } from '../../utils/istDate';
+import { getClassesForDate } from './classesForDate';
 
 // ─── Shapes ──────────────────────────────────────────────────────────────────
 
@@ -298,13 +302,17 @@ export function assembleStaffAvailability(input: AssembleInput): Omit<StaffAvail
 
 // ─── Loading ─────────────────────────────────────────────────────────────────
 
-/** Resolve the `date` query value to a local day, or null when malformed. */
-export function resolveAvailabilityDate(raw: unknown): { dateKey: string; start: Date; end: Date } | null {
-  const dateKey = raw === undefined || raw === null || raw === '' ? toYMD(new Date()) : String(raw).trim();
-  const start = parseDateOnly(dateKey, false);
-  const end = parseDateOnly(dateKey, true);
-  if (!start || !end) return null;
-  return { dateKey, start, end };
+/**
+ * Resolve the `date` query value ("YYYY-MM-DD", default today) to an IST day
+ * and the instants that bound it, or null when malformed.
+ */
+export function resolveAvailabilityDate(
+  raw: unknown,
+  now: Date = new Date(),
+): { dateKey: string; start: Date; end: Date } | null {
+  const dateKey = raw === undefined || raw === null || raw === '' ? todayKey(now) : String(raw).trim();
+  if (!isDateKey(dateKey)) return null;
+  return { dateKey, start: istStartOfDay(dateKey), end: istEndOfDay(dateKey) };
 }
 
 /**
@@ -320,48 +328,38 @@ export async function loadStaffAvailability(options: {
   viewerId?: string | null;
 }): Promise<StaffAvailability> {
   const User = require('../../models/User').default;
-  const Schedule = require('../../models/Schedule').default;
   const Leave = require('../../models/Leave').default;
   const Holiday = require('../../models/Holiday').default;
   const { tenantScope } = require('../../core/tenancy');
 
   const scope = tenantScope();
   const { dateKey, start, end, viewerId } = options;
-  const dayOfWeek = start.getDay();
+  const dayOfWeek = weekdayOf(dateKey);
 
   const fields =
     'title type subject classLevel batch batches roomNumber startTimeSlot endTimeSlot teacherId teacherName scheduleType effectiveFrom effectiveTo';
 
-  const [users, regular, custom, leaves, holidays] = await Promise.all([
+  // The day's classes by the one rule every screen uses ('live' mode: weekly
+  // rows inside an explicit validity window, never `createdAt` as a start, so
+  // re-uploading the timetable on a Thursday does not blank the Monday a
+  // teacher is looking back at). Leave and holidays overlap the IST day.
+  const [users, day, leaves, holidays] = await Promise.all([
     User.find({ ...scope, role: 'teacher', status: { $nin: ['pending', 'rejected'] } })
       .select('_id name firebaseUid')
       .lean(),
-    Schedule.find({ ...scope, scheduleType: 'regular', dayOfWeek, isActive: true }).select(fields).lean(),
-    Schedule.find({ ...scope, scheduleType: 'custom', date: { $gte: start, $lte: end }, isActive: true })
-      .select(fields)
-      .lean(),
+    getClassesForDate({ dateKey, select: fields }),
     Leave.find({ ...scope, status: 'approved', startDate: { $lte: end }, endDate: { $gte: start } })
       .select('teacherId teacherName leaveType')
       .lean(),
     Holiday.find({ ...scope, date: { $gte: start, $lte: end } }).select('type name').lean(),
   ]);
 
-  // Live views filter weekly rows on `isActive` alone; an explicit validity
-  // window, when an admin has set one, is honoured on top of that. `createdAt`
-  // is NOT used as a fallback start here: re-uploading the timetable on a
-  // Thursday must not blank out the Monday a teacher is looking back at.
-  const applies = (doc: any) => {
-    if (doc.effectiveFrom && toYMD(doc.effectiveFrom) > dateKey) return false;
-    if (doc.effectiveTo && toYMD(doc.effectiveTo) < dateKey) return false;
-    return true;
-  };
-
   const assembled = assembleStaffAvailability({
     dateKey,
     dayOfWeek,
     viewerId,
     users,
-    schedules: [...regular.filter(applies), ...custom],
+    schedules: day.classes,
     leaves,
     holidays,
   });

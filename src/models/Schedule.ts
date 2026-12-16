@@ -1,4 +1,5 @@
 import mongoose, { Document, Schema } from 'mongoose';
+import { dateKeyToUtcMidnight, isDateKey, parseDateInput } from '../utils/istDate';
 
 export interface ISchedule extends Document {
   title?: string;
@@ -10,6 +11,13 @@ export interface ISchedule extends Document {
   startTimeSlot: string; // "14:30" format for regular, or full time for custom
   endTimeSlot: string;   // "15:30" format
   // For custom schedules (specific date)
+  /**
+   * The IST calendar day of a CUSTOM (daily) row, "YYYY-MM-DD". This is the
+   * field every reader matches on: a day is a day in India, never an instant.
+   * `date` below is kept in step (UTC midnight of the same day) only for
+   * readers that have not moved to `dateKey` yet. Unset on regular rows.
+   */
+  dateKey?: string;
   date?: Date;
   /**
    * Validity window for a REGULAR (weekly recurring) schedule.
@@ -56,6 +64,13 @@ const scheduleSchema = new Schema<ISchedule>({
   dayOfWeek: { type: Number, min: 0, max: 6, index: true },
   startTimeSlot: { type: String, required: true },
   endTimeSlot: { type: String, required: true },
+  dateKey: {
+    type: String,
+    validate: {
+      validator: (value: unknown) => value === undefined || value === null || isDateKey(value),
+      message: 'dateKey must be a real date written YYYY-MM-DD',
+    },
+  },
   date: { type: Date, index: true },
   effectiveFrom: { type: Date },
   effectiveTo: { type: Date },
@@ -83,10 +98,39 @@ scheduleSchema.pre('validate', function (next) {
   next();
 });
 
+/**
+ * Keeps `dateKey` and `date` in step on every document save (create, save,
+ * insertMany). The routes set both themselves; this is the safety net for a
+ * path that sets only one. `dateKey` wins when both were given, because it is
+ * the one readers match on. Query updates (`updateOne`, `findOneAndUpdate`)
+ * do not pass through here and must set both: see `customDateFields()`.
+ */
+scheduleSchema.pre('validate', function (next) {
+  const doc = this as any;
+  if (doc.scheduleType !== 'custom') {
+    if (doc.dateKey) doc.dateKey = undefined;
+    return next();
+  }
+  const keyChanged = doc.isNew || doc.isModified('dateKey');
+  const dateChanged = doc.isNew || doc.isModified('date');
+  if (doc.dateKey && keyChanged && isDateKey(doc.dateKey)) {
+    doc.date = dateKeyToUtcMidnight(doc.dateKey);
+  } else if (doc.date && (dateChanged || !doc.dateKey)) {
+    const key = parseDateInput(doc.date);
+    if (key) doc.dateKey = key;
+  }
+  next();
+});
+
 // A retired weekly slot is `isActive: false` with an `effectiveTo`; historical
 // reports read it back through this index while every live view keeps filtering
 // on `isActive` alone and never sees it.
 scheduleSchema.index({ scheduleType: 1, effectiveFrom: 1, effectiveTo: 1 });
+
+// "This organization's classes on this IST date" — the lookup behind every
+// daily view. The existing (legacy) database does not build indexes at boot:
+// scripts/schedule-datekey-backfill.ts --build-index creates it there.
+scheduleSchema.index({ orgId: 1, dateKey: 1, isActive: 1 } as never);
 
 // Compound indexes for efficient queries
 scheduleSchema.index({ classLevel: 1, batch: 1, dayOfWeek: 1 });

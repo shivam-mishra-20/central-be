@@ -151,6 +151,20 @@ check('date accepts YYYY-MM-DD', resolveAvailabilityDate('2026-11-23')?.dateKey,
 check('date rejects junk', resolveAvailabilityDate('23/11/2026'), null);
 check('date rejects impossible days', resolveAvailabilityDate('2026-02-30'), null);
 check('missing date means today', typeof resolveAvailabilityDate(undefined)?.dateKey, 'string');
+// 00:30 IST on the 16th is 19:00 UTC on the 15th: "today" is the 16th.
+check(
+  'missing date means today in IST',
+  resolveAvailabilityDate(undefined, new Date('2026-12-15T19:00:00Z'))?.dateKey,
+  '2026-12-16',
+);
+check(
+  'the day is bounded by IST midnights',
+  (() => {
+    const day = resolveAvailabilityDate('2026-12-16');
+    return [day?.start.toISOString(), day?.end.toISOString()];
+  })(),
+  ['2026-12-15T18:30:00.000Z', '2026-12-16T18:29:59.999Z'],
+);
 
 if (failures > 0) {
   console.log(`\n${failures} check(s) failed`);

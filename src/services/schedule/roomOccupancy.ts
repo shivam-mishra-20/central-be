@@ -1,10 +1,11 @@
 /**
  * Room occupancy for one date — which room holds which class, and when.
  *
- * Sessions are loaded with the SAME rules as the staffroom view
- * (staffAvailability.ts): weekly classes for that weekday inside their validity
- * window, plus that date's custom classes. So the room report and the staffroom
- * never disagree about what is happening on a day.
+ * Sessions are loaded with the SAME rule as the staffroom view and every other
+ * schedule screen (`getClassesForDate`, classesForDate.ts): the date's daily
+ * (custom) schedule if it has one, else the weekly classes for that weekday
+ * inside their validity window. So the room report and the staffroom never
+ * disagree about what is happening on a day.
  *
  * Within a room:
  *   - one class's batches sitting together (a combined session, per the
@@ -18,7 +19,9 @@
  */
 import type { ScheduleRoom } from '../../core/config/scheduleRooms';
 import { getScheduleRooms } from '../../core/config/scheduleRooms';
-import { timeToMinutes, toYMD } from '../dailyHoursService';
+import { timeToMinutes } from '../dailyHoursService';
+import { weekdayOf } from '../../utils/istDate';
+import { getClassesForDate } from './classesForDate';
 import { getSchedulePolicy, type SchedulePolicy } from './schedulePolicy';
 import { type ScheduleSession, isCombinedBatchSession, isSameSession } from './scheduleValidator';
 
@@ -178,10 +181,8 @@ export function assembleRoomOccupancy(input: {
   };
 }
 
-/** Load and assemble the occupancy for one local date, in this organization. */
+/** Load and assemble the occupancy for one IST date, in this organization. */
 export async function loadRoomOccupancy(day: { dateKey: string; start: Date; end: Date }): Promise<RoomOccupancy> {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const Schedule = require('../../models/Schedule').default;
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const Holiday = require('../../models/Holiday').default;
   // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -189,32 +190,24 @@ export async function loadRoomOccupancy(day: { dateKey: string; start: Date; end
 
   const scope = tenantScope();
   const { dateKey, start, end } = day;
-  const dayOfWeek = start.getDay();
+  const dayOfWeek = weekdayOf(dateKey);
   const fields =
     'title type subject classLevel batch batches roomNumber startTimeSlot endTimeSlot teacherName scheduleType effectiveFrom effectiveTo';
 
-  const [roomList, regular, custom, holidays] = await Promise.all([
+  // 'live' mode, as in the staffroom: an explicit validity window is honoured;
+  // createdAt is never used as a start (re-uploading a timetable must not
+  // blank past days).
+  const [roomList, classes, holidays] = await Promise.all([
     getScheduleRooms(),
-    Schedule.find({ ...scope, scheduleType: 'regular', dayOfWeek, isActive: true }).select(fields).lean(),
-    Schedule.find({ ...scope, scheduleType: 'custom', date: { $gte: start, $lte: end }, isActive: true })
-      .select(fields)
-      .lean(),
+    getClassesForDate({ dateKey, select: fields }),
     Holiday.find({ ...scope, date: { $gte: start, $lte: end } }).select('type name').lean(),
   ]);
-
-  // The staffroom's rule: an explicit validity window is honoured; createdAt is
-  // never used as a start (re-uploading a timetable must not blank past days).
-  const applies = (doc: any) => {
-    if (doc.effectiveFrom && toYMD(doc.effectiveFrom) > dateKey) return false;
-    if (doc.effectiveTo && toYMD(doc.effectiveTo) < dateKey) return false;
-    return true;
-  };
 
   const assembled = assembleRoomOccupancy({
     dateKey,
     dayOfWeek,
     rooms: roomList.rooms,
-    schedules: [...regular.filter(applies), ...custom],
+    schedules: classes.classes,
     holidays,
   });
   return { ...assembled, generatedAt: new Date().toISOString() };
