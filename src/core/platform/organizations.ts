@@ -292,9 +292,31 @@ export async function setOrganizationConfig(orgId: string, input: ConfigInput) {
     }
 
     if (input.subjects) {
+      // The console sends names only. A subject that stays keeps its id (classes
+      // and teachers refer to it) and the short names its institute saved.
+      const before = new Map<string, { _id: unknown; aliases?: string[] }>(
+        (await Subject.find({ orgId }).select('nameLower aliases').lean()).map(
+          (row: { _id: unknown; nameLower: string; aliases?: string[] }) => [
+            row.nameLower,
+            row,
+          ],
+        ),
+      );
       await Subject.deleteMany({ orgId });
       await Subject.insertMany(
-        input.subjects.map((s, i) => ({ orgId, name: s.name, code: s.code, order: s.order ?? i, isActive: true })),
+        input.subjects.map((s, i) => {
+          const kept = before.get(
+            String(s.name).replace(/\s+/g, ' ').trim().toLowerCase(),
+          );
+          return {
+            ...(kept ? { _id: kept._id, aliases: kept.aliases ?? [] } : {}),
+            orgId,
+            name: s.name,
+            code: s.code,
+            order: s.order ?? i,
+            isActive: true,
+          };
+        }),
       );
       result.subjects = input.subjects.length;
     }
@@ -314,6 +336,15 @@ export async function setOrganizationConfig(orgId: string, input: ConfigInput) {
     }
 
     if (input.batches) {
+      // As for subjects: the short names an institute saved outlive a re-save.
+      const aliasesByName = new Map<string, string[]>(
+        (await Batch.find({ orgId }).select('name aliases').lean()).map(
+          (row: { name: string; aliases?: string[] }) => [
+            row.name,
+            row.aliases ?? [],
+          ],
+        ),
+      );
       await Batch.deleteMany({ orgId });
       for (const b of input.batches) {
         // Batch predates tenancy and has a globally unique `name` index, so
@@ -321,7 +352,11 @@ export async function setOrganizationConfig(orgId: string, input: ConfigInput) {
         // through the model so the plugin stamps orgId and a duplicate is
         // reported rather than aborting the whole set.
         try {
-          await Batch.create({ name: b.name, classLevels: b.classLevels ?? [] });
+          await Batch.create({
+            name: b.name,
+            classLevels: b.classLevels ?? [],
+            aliases: aliasesByName.get(b.name) ?? [],
+          });
         } catch (error) {
           console.warn(`[platform] batch "${b.name}" not created: ${(error as Error).message}`);
         }

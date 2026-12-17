@@ -28,7 +28,9 @@ import {
   matchClassLevel,
   resolveClassKey,
   storedClassValue,
+  type OrgConfiguration,
 } from '../core/config/orgConfig';
+import { normalizeLabel } from '../utils/labels';
 
 export interface StudentBatchClassRule {
   classValue: string;
@@ -48,23 +50,58 @@ export interface StudentBatchConfigResponse {
  */
 export const SUPPORTED_CLASS_VALUES = ['7', '8', '9', '10', '11', '12'];
 
+/** A batch as a label is matched against it: its name, and its short names. */
+export interface BatchNames {
+  name: string;
+  aliases?: string[];
+}
+
+/** A name ignoring spaces and punctuation, but not `+` or `#`: "A+" is not "A". */
+const looseName = (name: string): string =>
+  name
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}+#]+/gu, ' ')
+    .trim();
+
+/**
+ * The batch some text names, as the organization spells it, or null.
+ *
+ * Its name first (exactly, then ignoring case, then ignoring punctuation when
+ * only one batch fits: "Adv(GSEB)" is "Adv GSEB"), then the short names an
+ * admin has saved for it. Never a guess from part of a name.
+ */
 export function matchBatchName(
   batchInput: string | undefined,
-  allowedBatches: string[],
+  allowedBatches: ReadonlyArray<string | BatchNames>,
 ): string | null {
   if (!batchInput || typeof batchInput !== 'string') return null;
 
   const trimmed = batchInput.trim();
   if (!trimmed) return null;
 
-  const exact = allowedBatches.find((item) => item === trimmed);
-  if (exact) return exact;
-
-  const byCaseInsensitive = allowedBatches.find(
-    (item) => item.toLowerCase() === trimmed.toLowerCase(),
+  const batches = allowedBatches.map(
+    (item) => (typeof item === 'string' ? { name: item } : item) as BatchNames,
   );
+  const exact = batches.find(({ name }) => name === trimmed);
+  if (exact) return exact.name;
 
-  return byCaseInsensitive || null;
+  const byCaseInsensitive = batches.find(
+    ({ name }) => name.toLowerCase() === trimmed.toLowerCase(),
+  );
+  if (byCaseInsensitive) return byCaseInsensitive.name;
+
+  const loose = looseName(trimmed);
+  const byLooseName = loose
+    ? batches.filter(({ name }) => looseName(name) === loose)
+    : [];
+  if (byLooseName.length)
+    return byLooseName.length === 1 ? byLooseName[0].name : null;
+
+  const alias = normalizeLabel(trimmed);
+  const byAlias = alias
+    ? batches.filter(({ aliases }) => (aliases ?? []).includes(alias))
+    : [];
+  return byAlias.length === 1 ? byAlias[0].name : null;
 }
 
 /** Why a student cannot be placed there. The message is meant for the person filling the form. */
@@ -101,19 +138,56 @@ export async function resolveStudentClassAndBatch(
   }
 
   const classLevel = storedClassValue(level);
-  const config = await getStudentBatchConfigFromDatabase();
-  const allowedBatches = config.batchRules[level.key] || [];
+  const { batchRules, batchAliases } = await getBatchMatchData();
+  const allowedBatches = batchRules[level.key] || [];
   if (allowedBatches.length === 0) return { classLevel, batch: '' };
 
-  const matchedBatch = matchBatchName(batchInput, allowedBatches);
+  const matchedBatch = matchBatchName(
+    batchInput,
+    withAliases(allowedBatches, batchAliases),
+  );
   if (!matchedBatch) {
     throw new PlacementError('BATCH_NOT_IN_CLASS', `Invalid batch for ${level.label}. Allowed: ${allowedBatches.join(', ')}`);
   }
   return { classLevel, batch: matchedBatch };
 }
 
-export async function getStudentBatchConfigFromDatabase(): Promise<StudentBatchConfigResponse> {
+/** Batch names with the short names each one has. */
+export function withAliases(
+  names: string[],
+  aliases: Record<string, string[]> = {},
+): BatchNames[] {
+  return names.map((name) => ({ name, aliases: aliases[name] }));
+}
+
+/**
+ * What text is matched against: each class's batches, and every batch's short
+ * names. The short names are for matching only, so the config the sign-up and
+ * student forms receive does not carry them.
+ */
+export async function getBatchMatchData(): Promise<{
+  batchRules: Record<string, string[]>;
+  batchAliases: Record<string, string[]>;
+}> {
   const configuration = await getOrgConfiguration();
+  return {
+    batchRules: studentBatchConfig(configuration).batchRules,
+    batchAliases: Object.fromEntries(
+      configuration.batches.map((batch) => [
+        String(batch.name || '').trim(),
+        batch.aliases ?? [],
+      ]),
+    ),
+  };
+}
+
+export async function getStudentBatchConfigFromDatabase(): Promise<StudentBatchConfigResponse> {
+  return studentBatchConfig(await getOrgConfiguration());
+}
+
+function studentBatchConfig(
+  configuration: OrgConfiguration,
+): StudentBatchConfigResponse {
   const classKeys = configuration.classLevels.map((level) => level.key);
 
   const batchRules: Record<string, string[]> = Object.fromEntries(

@@ -35,7 +35,11 @@
 
 import Subject from '../models/Subject';
 import { currentOrgId } from '../core/tenancy/context';
-import { CURRICULUM_SUBJECTS } from '../config/subjects';
+import {
+  CURRICULUM_SUBJECT_ALIASES,
+  CURRICULUM_SUBJECTS,
+} from '../config/subjects';
+import { AliasError, normalizeLabel, requireAlias } from '../utils/labels';
 
 export class SubjectValidationError extends Error {}
 
@@ -49,7 +53,22 @@ export class SubjectConflictError extends Error {
 export interface SubjectDTO {
   id: string;
   name: string;
+  /** Short names the timetable uses ("bio"). */
+  aliases: string[];
 }
+
+/** The id of a subject on the built-in list, which has no stored row yet. */
+const BUILT_IN_PREFIX = 'legacy:';
+
+const toDTO = (row: {
+  _id: unknown;
+  name: string;
+  aliases?: string[];
+}): SubjectDTO => ({
+  id: String(row._id),
+  name: row.name,
+  aliases: row.aliases ?? [],
+});
 
 const MAX_NAME_LENGTH = 60;
 
@@ -73,13 +92,17 @@ export async function listSubjects(): Promise<{ subjects: SubjectDTO[]; usingDef
 
   if (!rows.length) {
     return {
-      subjects: CURRICULUM_SUBJECTS.map((name) => ({ id: `legacy:${name}`, name })),
+      subjects: CURRICULUM_SUBJECTS.map((name) => ({
+        id: `${BUILT_IN_PREFIX}${name}`,
+        name,
+        aliases: CURRICULUM_SUBJECT_ALIASES[name] ?? [],
+      })),
       usingDefaults: true,
     };
   }
 
   return {
-    subjects: rows.map((row) => ({ id: String(row._id), name: row.name })),
+    subjects: rows.map(toDTO),
     usingDefaults: false,
   };
 }
@@ -105,6 +128,7 @@ async function ensureSeeded(): Promise<void> {
   const docs = CURRICULUM_SUBJECTS.map((name, index) => ({
     ...(orgId ? { orgId } : {}),
     name,
+    aliases: CURRICULUM_SUBJECT_ALIASES[name] ?? [],
     order: index,
     isActive: true,
   }));
@@ -150,7 +174,14 @@ export async function createSubject(
   const scope = orgScope();
   const nameLower = name.toLowerCase();
 
-  const existing = await Subject.findOne({ ...scope, nameLower }).lean();
+  const existing =
+    (await Subject.findOne({ ...scope, nameLower }).lean()) ??
+    // "Bio" is already how the timetable writes Biology.
+    (await Subject.findOne({
+      ...scope,
+      isActive: true,
+      aliases: normalizeLabel(name),
+    }).lean());
   if (existing) {
     throw new SubjectConflictError(existing.name);
   }
@@ -178,5 +209,66 @@ export async function createSubject(
   }
 
   const { subjects } = await listSubjects();
-  return { subject: { id: String(created._id), name: created.name }, subjects };
+  return { subject: toDTO(created), subjects };
+}
+
+/**
+ * One of this organization's subjects by the id a picker holds, or null. An id
+ * from the built-in list ("legacy:Biology") has no row until something refers
+ * to it, so choosing one stores the list first.
+ */
+export async function resolveSubject(id: string): Promise<SubjectDTO | null> {
+  const scope = orgScope();
+  if (id.startsWith(BUILT_IN_PREFIX)) {
+    await ensureSeeded();
+    const nameLower = normalizeName(
+      id.slice(BUILT_IN_PREFIX.length),
+    ).toLowerCase();
+    const row = await Subject.findOne({
+      ...scope,
+      nameLower,
+      isActive: true,
+    }).lean();
+    return row ? toDTO(row) : null;
+  }
+  if (!/^[0-9a-f]{24}$/i.test(id)) return null;
+  const row = await Subject.findOne({
+    ...scope,
+    _id: id,
+    isActive: true,
+  }).lean();
+  return row ? toDTO(row) : null;
+}
+
+/** Replace a subject's short names. One short name means one subject. */
+export async function setSubjectAliases(
+  id: string,
+  input: unknown,
+): Promise<SubjectDTO> {
+  if (!Array.isArray(input))
+    throw new AliasError(400, 'aliases must be a list.');
+  const wanted = Array.from(new Set(input.map((alias) => requireAlias(alias))));
+  const subject = await resolveSubject(id);
+  if (!subject) throw new AliasError(404, 'Subject not found');
+
+  const { subjects } = await listSubjects();
+  const aliases = wanted.filter(
+    (alias) => alias !== normalizeLabel(subject.name),
+  );
+  for (const alias of aliases) {
+    const owner = subjects.find(
+      (other) =>
+        other.id !== subject.id &&
+        (normalizeLabel(other.name) === alias || other.aliases.includes(alias)),
+    );
+    if (owner)
+      throw new AliasError(409, `"${alias}" already means ${owner.name}.`);
+  }
+  const saved = await Subject.findOneAndUpdate(
+    { ...orgScope(), _id: subject.id },
+    { $set: { aliases } },
+    { new: true },
+  ).lean();
+  if (!saved) throw new AliasError(404, 'Subject not found');
+  return toDTO(saved);
 }

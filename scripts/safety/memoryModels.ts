@@ -60,12 +60,13 @@ function cmp(a: any, b: any): number {
 }
 
 function getPath(doc: Doc, path: string): any {
-  return path
-    .split('.')
-    .reduce<any>(
-      (v, key) => (v === null || v === undefined ? undefined : v[key]),
-      doc,
-    );
+  return path.split('.').reduce<any>((v, key) => {
+    if (v === null || v === undefined) return undefined;
+    if (!Array.isArray(v) || /^\d+$/.test(key)) return v[key];
+    // "list.field" reads that field of every entry, as MongoDB does.
+    const found = v.map((item) => item?.[key]).filter((x) => x !== undefined);
+    return found.length ? found : undefined;
+  }, doc);
 }
 
 function clone<T>(v: T): T {
@@ -240,6 +241,14 @@ function applyUpdate(doc: Doc, update: Doc, inserting = false): void {
           if (!list.some((x: any) => same(x, v)))
             setPath(doc, p, [...list, clone(v)]);
         }
+        break;
+      case '$pull':
+        for (const [p, v] of Object.entries(value as Doc))
+          setPath(
+            doc,
+            p,
+            (getPath(doc, p) ?? []).filter((x: any) => !matchesValue(x, v)),
+          );
         break;
       default:
         if (key.startsWith('$'))

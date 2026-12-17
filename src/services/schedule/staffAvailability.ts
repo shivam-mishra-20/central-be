@@ -25,7 +25,9 @@
  *    as several rows at the same time in the same room (valid per the schedule
  *    policy engine). Those collapse into ONE session with several batches;
  *    otherwise a teacher looks double-booked.
- * 4. Free vs. not here. A teacher with no class that day is "not scheduled",
+ * 4. Two teachers in one class ("Kamal sir/ Soniya ma'am") are both busy: the
+ *    class is listed under each of them.
+ * 5. Free vs. not here. A teacher with no class that day is "not scheduled",
  *    not "free" — they may not be on campus at all. The app shows them apart.
  *
  * "Now" is deliberately NOT computed here: the server clock is not the
@@ -230,15 +232,20 @@ export function assembleStaffAvailability(input: AssembleInput): Omit<StaffAvail
     const window = sessionWindow(doc);
     if (!window) continue;
 
-    const who = personFor(doc.teacherId, doc.teacherName);
-    if (!who) {
+    const teaching = new Map<string, string>();
+    for (const teacher of [
+      doc,
+      ...(Array.isArray(doc.coTeachers) ? doc.coTeachers : []),
+    ]) {
+      const who = personFor(teacher?.teacherId, teacher?.teacherName);
+      if (who && !teaching.has(who.key)) teaching.set(who.key, who.name);
+    }
+    if (!teaching.size) {
       unassignedSessions += 1;
       continue;
     }
-    ensurePerson(who.key, who.name);
 
-    const list = rawByPerson.get(who.key) || [];
-    list.push({
+    const session: AvailabilitySession = {
       start: window.start,
       end: window.end,
       subject: cleanName(doc.subject) || cleanName(doc.title) || 'Class',
@@ -247,8 +254,11 @@ export function assembleStaffAvailability(input: AssembleInput): Omit<StaffAvail
       room: Number.isFinite(Number(doc.roomNumber)) && doc.roomNumber !== null ? Number(doc.roomNumber) : null,
       kind,
       special: doc.scheduleType === 'custom',
-    });
-    rawByPerson.set(who.key, list);
+    };
+    for (const [key, name] of teaching) {
+      ensurePerson(key, name);
+      rawByPerson.set(key, [...(rawByPerson.get(key) ?? []), session]);
+    }
   }
 
   for (const [key, list] of rawByPerson) {
@@ -337,7 +347,7 @@ export async function loadStaffAvailability(options: {
   const dayOfWeek = weekdayOf(dateKey);
 
   const fields =
-    'title type subject classLevel batch batches roomNumber startTimeSlot endTimeSlot teacherId teacherName scheduleType effectiveFrom effectiveTo';
+    'title type subject classLevel batch batches roomNumber startTimeSlot endTimeSlot teacherId teacherName coTeachers scheduleType effectiveFrom effectiveTo';
 
   // The day's classes by the one rule every screen uses ('live' mode: weekly
   // rows inside an explicit validity window, never `createdAt` as a start, so

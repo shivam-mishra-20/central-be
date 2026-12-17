@@ -14,6 +14,13 @@
  * class survives into the admin's review screen, so they need to be testable.
  */
 
+import {
+  looksLikeRoom,
+  matchRoomName,
+  matchRoomText,
+  type RoomEntry,
+} from './schedule/sheetLabels';
+
 const CELL_NOTE_KEYWORDS: RegExp[] = [
   /extra\s*-?\s*class/i,
   /make\s*-?\s*up/i,
@@ -54,90 +61,153 @@ export function matchBatchLabel(raw: string | undefined, candidates: string[]): 
   return { matched: best ? best.name : null };
 }
 
-/** Never silently pick between two equally-good matches (e.g. two "Thakur"s). */
-export function matchTeacherName(
-  raw: string | undefined,
-  teachers: { id: string; name: string }[]
-): { id: string | null; name: string; ambiguous: boolean } {
-  const rawTrimmed = String(raw || '').trim();
-  const needle = normalizeForMatch(rawTrimmed);
-  if (!needle) return { id: null, name: rawTrimmed, ambiguous: false };
+// One printed name → one teacher: short name, full name, then a first name only
+// one teacher has. Shared with the Excel import, so it lives with the other
+// label matchers.
+export { matchTeacherName } from './schedule/sheetLabels';
 
-  const exact = teachers.filter((t) => normalizeForMatch(t.name) === needle);
-  if (exact.length === 1) return { id: exact[0].id, name: exact[0].name, ambiguous: false };
-  if (exact.length > 1) return { id: null, name: rawTrimmed, ambiguous: true };
+// Cell text follows "Teacher Name [note] Room", e.g. "Harsh sir 3",
+// "Archit sir extra class 6", "Govind sir   P2", "Ayesha ma'am (staff room-P)"
+// or "Nitesh sir (Vedant and Aranav B)   3". The room is the last thing in the
+// cell, or the only thing in a bracket; other brackets and a small set of note
+// keywords (extra class, makeup, …) are notes. This is a deterministic safety
+// net: it runs regardless of whether the model itself split the cell cleanly,
+// so a model that dumps the whole cell into "teacherName" still resolves.
+//
+// `rooms` is the institute's room list, so names and short names count ("P2",
+// "Physics Lab") and a number is a room only when that room exists. A caller
+// with no list passes a rule for plain numbers; the default is the original
+// 1–11.
+const DEFAULT_IS_ROOM = (n: number): boolean => n >= 1 && n <= 11;
 
-  const needleTokens = needle.split(' ').filter(Boolean);
-  const partial = teachers.filter((t) => {
-    const tTokens = normalizeForMatch(t.name).split(' ').filter(Boolean);
-    return needleTokens.some((nt) => tTokens.includes(nt));
-  });
-  if (partial.length === 1) return { id: partial[0].id, name: partial[0].name, ambiguous: false };
-  if (partial.length > 1) return { id: null, name: rawTrimmed, ambiguous: true };
-
-  return { id: null, name: rawTrimmed, ambiguous: false };
+export interface SplitCell {
+  teacherName: string;
+  roomNumber: number | null;
+  note: string;
+  /** The room as printed, when it names no room on the list ("P2"). */
+  roomText?: string;
 }
 
-// Cell text follows "Teacher Name [note] Room-Number", e.g. "Harsh sir 3" or
-// "Archit sir extra class 6". A trailing 1-2 digit number (1-11) is the room —
-// never part of the teacher's name — and a small set of recognizable note
-// keywords (extra class, makeup, etc.) get pulled out separately. This is a
-// deterministic safety net: it runs regardless of whether the model itself
-// split the cell cleanly, so a model that dumps the whole cell into
-// "teacherName" still resolves correctly.
-// `isRoom` decides which numbers count as rooms. It defaults to the original
-// 1–11; extraction passes the institute's room list so a room added on the
-// Schedule page (12, 13, …) is read as a room rather than left in the name.
-const DEFAULT_IS_ROOM = (n: number): boolean => n >= 1 && n <= 11;
+/** Digits stuck to the word before them are a room only after an honorific: "sir3", never "P2" or "Lab2". */
+const ENDS_IN_HONORIFIC = /\b(?:sir|ma['’]?am|mam|madam|miss)$/i;
 
 export function splitCellText(
   rawCellText: string,
-  isRoom: (n: number) => boolean = DEFAULT_IS_ROOM
-): { teacherName: string; roomNumber: number | null; note: string } {
+  rooms: ((n: number) => boolean) | RoomEntry[] = DEFAULT_IS_ROOM,
+): SplitCell {
+  const roomOf = (label: string): number | null => {
+    if (Array.isArray(rooms)) return matchRoomText(label, rooms);
+    const digits = label.match(/^(?:(?:room|rm|r)\s*[-.:#]?\s*)?(\d{1,2})$/i);
+    return digits && rooms(Number(digits[1])) ? Number(digits[1]) : null;
+  };
+  const tidy = (value: string): string =>
+    value
+      .replace(/\s+/g, ' ')
+      .replace(/^[\s,\-–—]+|[\s,\-–—]+$/g, '')
+      .trim();
+
   let text = String(rawCellText || '')
     .replace(/[\r\n]+/g, ' ')
     .replace(/\\/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
-  let note = '';
+  const notes: string[] = [];
   for (const kw of CELL_NOTE_KEYWORDS) {
     const m = text.match(kw);
     if (m) {
-      note = titleCase(m[0].replace(/\s*-\s*/g, ' ').replace(/\s+/g, ' ').trim());
+      notes.push(
+        titleCase(
+          m[0]
+            .replace(/\s*-\s*/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim(),
+        ),
+      );
       text = text.replace(kw, ' ').replace(/\s+/g, ' ').trim();
       break;
     }
   }
 
   let roomNumber: number | null = null;
-  let teacherName = text;
+  let roomText = '';
 
-  // "Room 3", "R-3", "(3)" written BEFORE or inside the name — a common layout
-  // that the trailing-number rule below cannot see, which used to leave the
-  // literal word "Room" inside the teacher name and break the match.
-  const labelled = text.match(/\b(?:room|rm|r)\s*[-.:#]?\s*(\d{1,2})\b/i);
-  if (labelled) {
-    const n = Number(labelled[1]);
-    if (isRoom(n)) {
-      roomNumber = n;
-      teacherName = text.replace(labelled[0], ' ').replace(/\s+/g, ' ').trim();
+  // Brackets: a room ("(staff room-P)"), else a note ("(Jasmine)", "(1:30-3:30)").
+  text = text.replace(/[([]([^()[\]]*)[)\]]?/g, (_whole, inner: string) => {
+    const content = tidy(inner);
+    if (!content) return ' ';
+    const room = roomNumber === null ? roomOf(content) : null;
+    if (room !== null) roomNumber = room;
+    else if (!roomText && roomNumber === null && looksLikeRoom(content))
+      roomText = content;
+    else notes.push(content);
+    return ' ';
+  });
+  let teacherName = tidy(text);
+
+  // A room called by its name at the end of the cell: "… P2", "… Physics Lab".
+  // Longest first, so "staff room P" is not read as a room called "P".
+  if (roomNumber === null && Array.isArray(rooms)) {
+    const words = [...teacherName.matchAll(/[^\s,\-–—]+/g)];
+    for (const word of words.slice(-4)) {
+      const from = word.index as number;
+      const tail = teacherName.slice(from);
+      const room = /^\d+$/.test(tail) ? null : matchRoomName(tail, rooms);
+      if (room === null) continue;
+      roomNumber = room;
+      teacherName = tidy(teacherName.slice(0, from));
+      break;
     }
   }
 
+  // "Room 3", "R-3" written BEFORE or inside the name — a common layout that
+  // the trailing rule below cannot see, which used to leave the literal word
+  // "Room" inside the teacher name and break the match.
   if (roomNumber === null) {
-    const roomMatch = teacherName.match(/^(.*?)[\s,\-–—]*?(\d{1,2})$/);
-    if (roomMatch) {
-      const n = Number(roomMatch[2]);
-      if (isRoom(n)) {
-        roomNumber = n;
-        teacherName = roomMatch[1].trim();
+    const labelled = teacherName.match(
+      /\b(?:room|rm|r)\s*[-.:#]?\s*(\d{1,2})\b/i,
+    );
+    const room = labelled ? roomOf(labelled[0]) : null;
+    if (labelled && room !== null) {
+      roomNumber = room;
+      teacherName = tidy(teacherName.replace(labelled[0], ' '));
+    }
+  }
+
+  // A plain number at the end.
+  if (roomNumber === null) {
+    const trailing = teacherName.match(/^(.*?)([\s,\-–—]*)(\d{1,2})$/);
+    if (trailing) {
+      const [, before, gap, digits] = trailing;
+      // "P2", "P 2", "P-2": a letter and a number are one room name, and no
+      // room here is called that. It is NOT room 2.
+      const code = teacherName.match(
+        /(?:^|[\s,\-–—])([a-z]{1,2}[\s-]?\d{1,2})$/i,
+      );
+      const lettered =
+        code !== null &&
+        (gap ? /(?:^|\s)[a-z]$/i.test(before) : /[a-z]$/i.test(before));
+      if (lettered) {
+        if (!roomText) roomText = code[1];
+        teacherName = tidy(
+          teacherName.slice(0, teacherName.length - code[1].length),
+        );
+      } else if (!before || gap || ENDS_IN_HONORIFIC.test(before)) {
+        const room = roomOf(digits);
+        if (room !== null) {
+          roomNumber = room;
+          teacherName = tidy(before);
+        }
       }
     }
   }
 
-  teacherName = teacherName.replace(/[\s,\-–—]+$/, '').trim();
-  return { teacherName, roomNumber, note };
+  return {
+    teacherName,
+    roomNumber,
+    note: notes.join('; '),
+    ...(roomNumber === null && roomText ? { roomText } : {}),
+  };
 }
 
 export interface ParsedTimeRange {
