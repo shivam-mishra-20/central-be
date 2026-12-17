@@ -368,12 +368,10 @@ export async function extractScheduleFromImage(input: ScheduleExtractionInput) {
   // forms and the schedule pickers use. The image never contributes a batch
   // name; at most it contributes a hint that has to match one of these.
   //
-  // Loaded only WITH an organization context, for two reasons. Reading it
-  // unscoped would offer another institute's batches; and
-  // `getStudentBatchConfigFromDatabase` begins with
-  // `mergeAdvancedBasicBatchValues()`, which WRITES — an unscoped run of
-  // that merges and deletes batches across organizations, which is the
-  // destructive case batchConfigService's own header describes.
+  // Loaded only WITH an organization context: reading it unscoped would
+  // offer another institute's batches. (It also used to begin with the
+  // Advanced + Basic merge, which wrote; since schedule-import phase 2 it
+  // only reads.)
   //
   // Without it, extraction still runs: class, times, teacher, room and raw
   // text all come from the image. Only the batch is left for later.

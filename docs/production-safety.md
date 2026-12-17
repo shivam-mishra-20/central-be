@@ -253,6 +253,10 @@ function `getUpcomingSchedule()` is **exported and never invoked**, so this is
 dead code rather than a live failure. No action needed; recorded so it is not
 mistaken for a migration regression later.
 
+*Update (schedule import, Phase 2):* `getUpcomingSchedule()` has been deleted from
+the legacy app. The dated baseline under `docs/baselines/` still lists the call,
+because it records the surface as it was on that date.
+
 **Implication for the replay harness:** the baseline must capture what the API
 does *today*, including its 404s. "Do not break production" means "do not change
 behaviour" — including behaviour that is already wrong.

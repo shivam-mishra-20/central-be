@@ -13,7 +13,7 @@ import { aiLimiter, uploadLimiter } from '../../middlewares/rateLimiter';
 import { sendScheduleNotification, sendTeacherNotification } from '../../services/notificationService';
 import { initFirebaseAdmin, uploadToFirebase } from '../../services/firebaseService';
 import { cacheMiddleware, invalidateCacheOn } from '../../utils/cacheHelpers';
-import { mergeAdvancedBasicBatchValues, getStudentBatchConfigFromDatabase } from '../../services/batchConfigService';
+import { getStudentBatchConfigFromDatabase } from '../../services/batchConfigService';
 import { BatchNameTaken, studentsInBatch, updateBatch } from '../../services/batchLifecycle';
 import { cacheService } from '../../config/redis';
 import { serviceRealm } from '../../core/realm/realm';
@@ -65,6 +65,7 @@ import {
   getClassesForDate,
   loadLiveSchedule,
 } from '../../services/schedule/classesForDate';
+import { escapeRegExp, teacherAudienceClause } from '../../services/schedule/scheduleAudience';
 import {
   formatDateKey,
   isDateKey,
@@ -92,6 +93,16 @@ function getFirebaseAdmin() {
 }
 
 const router = Router();
+
+// ── Who may change the timetable ────────────────────────────────────────────
+// Adding, editing or removing a class is the same authority as importing a
+// whole timetable: `schedule.manage` AND `classes.manage`. Teachers hold the
+// first by default but not the second, so they read the timetable and cannot
+// change it — before, any teacher could edit or cancel any class, and every
+// delete told that class's students it was cancelled. A custom role that holds
+// both (e.g. a timetable coordinator) may. Checked before cache invalidation,
+// so a refused request changes nothing at all.
+const requireTimetableEditor = requireStaffPermission('schedule.manage', 'classes.manage');
 
 
 const DAYS_OF_WEEK = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -251,33 +262,6 @@ function buildStudentClassAudienceClause(classVariants: string[], userBatch: str
 }
 
 /**
- * A person's name as an exact, case-insensitive pattern. Escaped, so a name
- * such as "A. Kumar (Sir)" matches itself instead of throwing or matching
- * other names. Null when there is no name.
- */
-function exactNameRegex(name: unknown): RegExp | null {
-  const trimmed = String(name ?? '').trim();
-  if (!trimmed) return null;
-  return new RegExp(`^${trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
-}
-
-/** Rows a teacher teaches: by any of their ids, or (older rows) by name. */
-function teacherAudienceClause(user: any): { $or: any[] } {
-  const nameRegex = exactNameRegex(user?.name);
-  return {
-    $or: [
-      { teacherId: user.id },
-      { teacherId: user.firebaseUid },
-      { teacherId: user._id?.toString() },
-      { teacherId: user.name }, // Some schedules store the name in teacherId
-      ...(nameRegex ? [{ teacherId: { $regex: nameRegex } }] : []),
-      { teacherName: user.name },
-      ...(nameRegex ? [{ teacherName: { $regex: nameRegex } }] : []),
-    ],
-  };
-}
-
-/**
  * Rows a student attends, as /live and /day-view have always matched them:
  * `strict` is their class and batch (or "All"), plus sessions naming them;
  * `relaxed` also accepts rows with no batch, and is tried for the weekly
@@ -315,6 +299,26 @@ function studentAudienceClauses(user: any): { strict: any; relaxed: any } {
 function requestedDateKey(raw: unknown): string | null {
   if (raw === undefined || raw === null || raw === '') return todayKey();
   return parseDateInput(raw);
+}
+
+/**
+ * The students a class is assigned to, as the schema stores them (`students`).
+ *
+ * The admin web form called them `selectedStudents` and sent that name, which
+ * the schema does not have — so every pick was silently dropped. The old name
+ * is still read when `students` is absent, for a web page that has not
+ * reloaded since the fix. `undefined` means "not given" (an edit leaves the
+ * stored list alone); an empty list clears it.
+ */
+function studentsFromBody(body: any): string[] | undefined {
+  const raw = Object.prototype.hasOwnProperty.call(body ?? {}, 'students')
+    ? body.students
+    : Object.prototype.hasOwnProperty.call(body ?? {}, 'selectedStudents')
+      ? body.selectedStudents
+      : undefined;
+  if (raw === undefined) return undefined;
+  const list = Array.isArray(raw) ? raw : [raw];
+  return Array.from(new Set(list.map((id) => String(id ?? '').trim()).filter(Boolean)));
 }
 
 async function notifyScheduleAudienceByBatches(
@@ -600,11 +604,11 @@ function isDuplicateBatchName(error: unknown): boolean {
   return (error as { code?: number })?.code === 11000;
 }
 
-// Get all batches
+// Get all batches. Read-only: the Advanced + Basic merge that used to run here
+// on every read is scripts/merge-advanced-basic-batches.ts.
 
 router.get('/batches', authMiddleware, async (req: Request, res: Response) => {
   try {
-    await mergeAdvancedBasicBatchValues();
     const { classLevel } = req.query;
     
     const query: any = tenantScope();
@@ -899,9 +903,7 @@ router.get('/firebase/batches', authMiddleware, async (req: Request, res: Respon
   try {
     const { classLevel } = req.query;
 
-    await mergeAdvancedBasicBatchValues();
-    
-    // Fetch this organization's batches from MongoDB
+    // Fetch this organization's batches from MongoDB (read-only, as above)
     const query: any = tenantScope();
     if (classLevel) {
       query.classLevels = await batchClassFilter(String(classLevel));
@@ -934,7 +936,7 @@ router.get('/students', authMiddleware, async (req: Request, res: Response) => {
       mongoQuery.$or = [
         { classLevel: classLevel },
         { classLevel: `Class ${classLevel}` },
-        { classLevel: { $regex: new RegExp(`^Class\\s*${classLevel}$`, 'i') } }
+        { classLevel: { $regex: new RegExp(`^Class\\s*${escapeRegExp(String(classLevel))}$`, 'i') } }
       ];
     }
     
@@ -1271,6 +1273,21 @@ router.get(
 );
 
 // Get institute-wide view of all classes for a specific date
+/** Ordered by start time, then class, then batch, numbers compared as numbers. Stable. */
+function byClassWithinSlot<T extends Record<string, any>>(rows: T[]): T[] {
+  const text = (v: unknown) => String(v ?? '');
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort(
+      (a, b) =>
+        text(a.row.startTimeSlot).localeCompare(text(b.row.startTimeSlot), 'en', { numeric: true }) ||
+        text(a.row.classLevel).localeCompare(text(b.row.classLevel), 'en', { numeric: true }) ||
+        text(a.row.batch).localeCompare(text(b.row.batch), 'en', { numeric: true }) ||
+        a.index - b.index,
+    )
+    .map(({ row }) => row);
+}
+
 router.get('/institute-view', authMiddleware, async (req: Request, res: Response) => {
   try {
     // The IST date asked for, or today in IST.
@@ -1278,8 +1295,11 @@ router.get('/institute-view', authMiddleware, async (req: Request, res: Response
     if (!dateKey) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
 
     // The date's daily schedule if it has one, else the weekly timetable.
+    // Every class in the institute, so within one time slot they are ordered
+    // by class and batch ("9" before "10") — kept from the route's deleted
+    // duplicate, which sorted the same way.
     const day = await getClassesForDate({ dateKey });
-    res.json(day.classes.map(await scheduleFormatter({ dateKey })));
+    res.json(byClassWithinSlot(day.classes).map(await scheduleFormatter({ dateKey })));
   } catch (error: any) {
     console.error('Error fetching institute view:', error);
     res.status(500).json({ error: error.message });
@@ -1527,128 +1547,15 @@ router.get('/', authMiddleware, async (req: Request, res: Response) => {
   }
 });
 
-// Get schedule for a specific day (defaults to today)
-router.get('/day-view', authMiddleware, async (req: Request, res: Response) => {
-  try {
-    const user = (req as any).user;
-    const dateStr = req.query.date as string;
-    
-    // Use provided date or default to today
-    const targetDate = dateStr ? new Date(dateStr) : new Date();
-    
-    // check if valid date
-    if (isNaN(targetDate.getTime())) {
-      return res.status(400).json({ error: 'Invalid date format' });
-    }
-
-    const dayOfWeek = targetDate.getDay();
-    
-    const baseQuery: any = { isActive: true };
-    
-    if (user.role === 'student') {
-      const normalizedUserBatch = normalizeBatchName(user.batch);
-      baseQuery.$or = [
-        {
-          classLevel: user.classLevel,
-          $or: normalizedUserBatch
-            ? [
-                { batch: normalizedUserBatch },
-                { batches: normalizedUserBatch },
-              ]
-            : [
-                { batch: { $in: ['', null] } },
-                { batches: { $size: 0 } },
-              ]
-        },
-        { students: user.id },
-        { students: user.firebaseUid }
-      ];
-    } else if (user.role === 'teacher') {
-      // Match by teacherId OR teacherName (case-insensitive)
-      // Note: Some schedules store teacher name in teacherId field
-      baseQuery.$or = [
-        { teacherId: user.id },
-        { teacherId: user._id?.toString() },
-        { teacherId: user.firebaseUid },
-        { teacherId: user.name },
-        { teacherId: { $regex: new RegExp(`^${user.name?.trim()}$`, 'i') } },
-        { teacherName: user.name },
-        { teacherName: { $regex: new RegExp(`^${user.name?.trim()}$`, 'i') } }
-      ];
-    }
-    
-    // Regular schedule for this day of week
-    const regularSchedules = await Schedule.find({
-      ...baseQuery,
-      scheduleType: 'regular',
-      dayOfWeek
-    }).sort({ startTimeSlot: 1 });
-    
-    // Custom schedules for this specific date
-    const startOfDay = new Date(targetDate);
-    startOfDay.setHours(0, 0, 0, 0);
-    const endOfDay = new Date(targetDate);
-    endOfDay.setHours(23, 59, 59, 999);
-    
-    const customSchedules = await Schedule.find({
-      ...baseQuery,
-      scheduleType: 'custom',
-      date: { $gte: startOfDay, $lte: endOfDay }
-    }).sort({ startTimeSlot: 1 });
-    
-    res.json([...regularSchedules, ...customSchedules].map(await scheduleFormatter()));
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// Get complete institute schedule for a specific date (Admin/Public view)
-router.get('/institute-view', authMiddleware, async (req: Request, res: Response) => {
-  try {
-    const dateStr = req.query.date as string;
-    const targetDate = dateStr ? new Date(dateStr) : new Date();
-
-    if (isNaN(targetDate.getTime())) {
-      return res.status(400).json({ error: 'Invalid date format' });
-    }
-
-    const dayOfWeek = targetDate.getDay();
-    const baseQuery: any = { isActive: true };
-
-    // Regular schedule matching day of week
-    const regularSchedules = await Schedule.find({
-      ...baseQuery,
-      scheduleType: 'regular',
-      dayOfWeek
-    }).sort({ startTimeSlot: 1, classLevel: 1, batch: 1 });
-
-    // Custom schedules for this specific date
-    const startOfDay = new Date(targetDate);
-    startOfDay.setHours(0, 0, 0, 0);
-    const endOfDay = new Date(targetDate);
-    endOfDay.setHours(23, 59, 59, 999);
-
-    const customSchedules = await Schedule.find({
-      ...baseQuery,
-      scheduleType: 'custom',
-      date: { $gte: startOfDay, $lte: endOfDay }
-    }).sort({ startTimeSlot: 1, classLevel: 1, batch: 1 });
-
-    res.json([...regularSchedules, ...customSchedules].map(await scheduleFormatter()));
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
 // Create schedule - Invalidates schedule caches
-router.post('/', authMiddleware, invalidateCacheOn(['schedule']), async (req: Request, res: Response) => {
+router.post('/', authMiddleware, requireTimetableEditor, invalidateCacheOn(['schedule']), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
-    if (!(await staffHolds(req, 'schedule.manage'))) {
-      return res.status(403).json({ error: 'Not authorized' });
-    }
-    
+
     const { teacherId, batches: rawBatches, ...scheduleData } = req.body;
+    delete scheduleData.selectedStudents; // the form's name for `students`, never a field
+    const students = studentsFromBody(req.body);
+    if (students !== undefined) scheduleData.students = students;
     const normalizedBatches = normalizeBatchList(rawBatches, scheduleData.batch);
     const primaryBatch = normalizedBatches[0] || '';
 
@@ -1797,13 +1704,12 @@ router.post('/', authMiddleware, invalidateCacheOn(['schedule']), async (req: Re
 });
 
 // Update schedule - Invalidates schedule caches
-router.put('/:scheduleId', authMiddleware, invalidateCacheOn(['schedule']), async (req: Request, res: Response) => {
+router.put('/:scheduleId', authMiddleware, requireTimetableEditor, invalidateCacheOn(['schedule']), async (req: Request, res: Response) => {
   try {
-    if (!(await staffHolds(req, 'schedule.manage'))) {
-      return res.status(403).json({ error: 'Not authorized' });
-    }
-    
     const { teacherId, batches: rawBatches, ...updateData } = req.body;
+    delete updateData.selectedStudents; // the form's name for `students`, never a field
+    const students = studentsFromBody(req.body);
+    if (students !== undefined) updateData.students = students;
 
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'batches') || Object.prototype.hasOwnProperty.call(req.body || {}, 'batch')) {
       const normalizedBatches = normalizeBatchList(rawBatches, updateData.batch);
@@ -1917,85 +1823,6 @@ router.put('/:scheduleId', authMiddleware, invalidateCacheOn(['schedule']), asyn
   }
 });
 
-// Delete schedule
-// Get students from both MongoDB and Firebase for targeting
-router.get('/students', authMiddleware, async (req: Request, res: Response) => {
-  try {
-    if (!(await staffHolds(req, 'students.read'))) {
-      return res.status(403).json({ error: 'Not authorized' });
-    }
-
-    const { classLevel, batch, search } = req.query;
-    const students: any[] = [];
-
-    // 1. Fetch from MongoDB
-    const mongoQuery: any = { role: 'student', ...INSTITUTE_ACCOUNT_CLAUSE };
-    if (classLevel) mongoQuery.classLevel = classLevel;
-    if (batch) mongoQuery.batch = batch;
-    if (search) {
-      mongoQuery.name = { $regex: search, $options: 'i' };
-    }
-
-    const mongoStudents = await User.find(mongoQuery)
-      .select('name email classLevel batch fcmToken')
-      .lean();
-
-    students.push(...mongoStudents.map(s => ({
-      id: s._id,
-      name: s.name,
-      email: s.email,
-      classLevel: s.classLevel,
-      batch: s.batch,
-      source: 'mongo',
-      pushToken: s.pushToken
-    })));
-
-    // 2. Fetch from Firebase
-    try {
-      // Firestore holds ONE institute's people, with no organization on them: only
-    // the organization that owns that data reads it. Everyone else is served
-    // from their own MongoDB users below.
-    const admin = isLegacyDataOwnerRequest() ? getFirebaseAdmin() : null;
-      if (admin) {
-        let firestoreQuery = admin.firestore().collection('users')
-          .where('role', '==', 'student');
-        
-        if (classLevel) firestoreQuery = firestoreQuery.where('classLevel', '==', classLevel);
-        if (batch) firestoreQuery = firestoreQuery.where('batch', '==', batch);
-        
-        const snapshot = await firestoreQuery.get();
-        
-        snapshot.docs.forEach((doc: any) => {
-          const data = doc.data();
-          // Simple client-side search filter for Firebase results if search param exists
-          if (search && !data.name?.toLowerCase().includes((search as string).toLowerCase())) {
-            return;
-          }
-          
-          // Avoid duplicates if user exists in both (matching by email)
-          if (!students.find(s => s.email === data.email)) {
-            students.push({
-              id: doc.id,
-              name: data.name || 'Unknown Student',
-              email: data.email,
-              classLevel: data.classLevel,
-              batch: data.batch,
-              source: 'firebase',
-              fcmToken: data.fcmToken
-            });
-          }
-        });
-      }
-    } catch (fbError) {
-      console.error('Error fetching from Firebase:', fbError);
-      // Continue with just Mongo students if Firebase fails
-    }
-
-    res.json(students);
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
-  }
-});
 // Delete schedule - Invalidates schedule caches
 /**
  * Clear every class scheduled for ONE date. Silently.
@@ -2021,14 +1848,9 @@ router.get('/students', authMiddleware, async (req: Request, res: Response) => {
  * immediately free to re-import, which is the common next step. `?hard=true`
  * erases instead, for a day that never ran and should leave no trace.
  */
-router.delete('/date/:date', authMiddleware, invalidateCacheOn(['schedule']), async (req: Request, res: Response) => {
+router.delete('/date/:date', authMiddleware, requireTimetableEditor, invalidateCacheOn(['schedule']), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
-    // Admin only. The single-session delete allows teachers, but wiping a whole
-    // day for every class at once is not the same authority.
-    if (!(await staffHolds(req, 'schedule.manage', 'classes.manage'))) {
-      return res.status(403).json({ error: 'Only admins can clear a whole day of classes' });
-    }
 
     const date = String(req.params.date || '').trim();
     if (!isDateKey(date)) {
@@ -2066,12 +1888,8 @@ router.delete('/date/:date', authMiddleware, invalidateCacheOn(['schedule']), as
   }
 });
 
-router.delete('/:scheduleId', authMiddleware, invalidateCacheOn(['schedule']), async (req: Request, res: Response) => {
+router.delete('/:scheduleId', authMiddleware, requireTimetableEditor, invalidateCacheOn(['schedule']), async (req: Request, res: Response) => {
   try {
-    if (!(await staffHolds(req, 'schedule.manage'))) {
-      return res.status(403).json({ error: 'Not authorized' });
-    }
-    
     const schedule = await Schedule.findOne({ _id: req.params.scheduleId, ...tenantScope() });
     if (!schedule) {
       return res.status(404).json({ error: 'Schedule not found' });
@@ -2151,7 +1969,7 @@ const scheduleImageUpload = multer({
 router.post(
   '/extract-image',
   authMiddleware,
-  requireStaffPermission('schedule.manage', 'classes.manage'),
+  requireTimetableEditor,
   requireAiPolicySwitch('timetable'),
   aiLimiter,
   uploadLimiter,
@@ -2210,7 +2028,7 @@ router.post(
 router.get(
   '/extract-jobs/:jobId',
   authMiddleware,
-  requireStaffPermission('schedule.manage', 'classes.manage'),
+  requireTimetableEditor,
   async (req: Request, res: Response) => {
     try {
       const view = await getTimetableJob(req.params.jobId, String((req as any).user?.id || (req as any).user?._id || ''));
@@ -2227,7 +2045,7 @@ router.get(
 router.delete(
   '/extract-jobs/:jobId',
   authMiddleware,
-  requireStaffPermission('schedule.manage', 'classes.manage'),
+  requireTimetableEditor,
   async (req: Request, res: Response) => {
     try {
       const view = await cancelTimetableJob(req.params.jobId, String((req as any).user?.id || (req as any).user?._id || ''));
@@ -2336,7 +2154,7 @@ async function validateBulkEntries(
 }
 
 // Dry-run validation, called live as the admin edits the review screen. Never writes.
-router.post('/bulk/validate', authMiddleware, requireStaffPermission('schedule.manage', 'classes.manage'), async (req: Request, res: Response) => {
+router.post('/bulk/validate', authMiddleware, requireTimetableEditor, async (req: Request, res: Response) => {
   try {
     const { date, entries } = req.body || {};
     const result = await validateBulkEntries(date, entries);
@@ -2347,7 +2165,7 @@ router.post('/bulk/validate', authMiddleware, requireStaffPermission('schedule.m
 });
 
 // Confirm & Save Schedule — the only place a bulk import actually writes to Mongo.
-router.post('/bulk', authMiddleware, requireStaffPermission('schedule.manage', 'classes.manage'), invalidateCacheOn(['schedule']), async (req: Request, res: Response) => {
+router.post('/bulk', authMiddleware, requireTimetableEditor, invalidateCacheOn(['schedule']), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { date, entries } = req.body || {};
