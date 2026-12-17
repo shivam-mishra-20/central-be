@@ -22,6 +22,7 @@ import { ai, safeParse, pickModel, AiError } from '../../ai';
 import { currentOrgId } from '../../core/tenancy/context';
 import { bookableRoomNumbers, getScheduleRooms } from '../../core/config/scheduleRooms';
 import { putTenantFile } from '../../core/storage/storageService';
+import { todayKey } from '../../utils/istDate';
 import {
   normalizeForMatch,
   matchTeacherName,
@@ -69,7 +70,8 @@ export interface ScheduleExtractionInput {
 
 /** Trust the extracted date only if it parses and lands near the admin's hint date. */
 function resolveScheduleDate(extractedIso: unknown, hintIso: string): { date: string; needsReview: boolean } {
-  const hint = /^\d{4}-\d{2}-\d{2}$/.test(hintIso) ? hintIso : new Date().toISOString().split('T')[0];
+  // Today in IST when no hint is given (the UTC date is yesterday before 05:30 IST).
+  const hint = /^\d{4}-\d{2}-\d{2}$/.test(hintIso) ? hintIso : todayKey();
   if (typeof extractedIso !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(extractedIso)) {
     return { date: hint, needsReview: true };
   }
@@ -313,7 +315,7 @@ export async function extractScheduleFromImage(input: ScheduleExtractionInput) {
 
   const dateHint = typeof input.dateHint === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.dateHint)
     ? input.dateHint
-    : new Date().toISOString().split('T')[0];
+    : todayKey(); // IST, not the UTC date
 
   // ── What the model is actually given, measured ───────────────────────
   // The FULL frame, resized only. No crop, no tiling, no region split — a

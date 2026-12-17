@@ -494,7 +494,8 @@ function main() {
   // Admin authority as a permission, so a narrowed custom role cannot clear a
   // day by virtue of its role string.
   check('admin only', clearBlock.includes("staffHolds(req, 'schedule.manage', 'classes.manage')"));
-  check('the date must be a real date', clearBlock.includes('$/.test(date)'));
+  // isDateKey: exactly YYYY-MM-DD AND a real calendar day (2026-02-30 is refused).
+  check('the date must be a real date', clearBlock.includes('isDateKey(date)'));
 
   // Retire rather than erase, so a day that genuinely ran stays in history —
   // and a deactivated row blocks nothing, so the date is free to re-import.
