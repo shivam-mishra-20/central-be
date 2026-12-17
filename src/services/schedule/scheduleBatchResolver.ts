@@ -238,10 +238,10 @@ export interface BatchCheckIssue {
  * The save-time gate: no entry may name a batch the organization does not have.
  *
  * The review screen already refuses to submit an unresolved entry, but a client
- * check is a convenience, not a control — `/api/schedule/bulk` accepts whatever
- * JSON it is posted. This is what actually makes "the image is not the batch
- * master" true: text that never matched an existing batch cannot reach the
- * database through this endpoint, whatever the caller sends.
+ * check is a convenience, not a control — a draft (`/api/schedule/days`) holds
+ * whatever JSON it is sent. This is what actually makes "the image is not the
+ * batch master" true: text that never matched an existing batch is never
+ * published, whatever the caller sends.
  */
 export function checkEntryBatches(
   entries: Array<{

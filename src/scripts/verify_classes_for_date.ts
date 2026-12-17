@@ -4,10 +4,10 @@
  *
  *     npm run verify:classes-for-date
  *
- * No database. `Schedule.find` / `findOne` are replaced by a small in-memory
- * evaluator that runs the helper's REAL queries against hand-built rows, so
- * the checks cover the query shape (tenancy, dateKey, the legacy `date`
- * fallback, filters) as well as the rules applied afterwards.
+ * No database. `find` / `findOne` of Schedule and ScheduleDay are replaced by a
+ * small in-memory evaluator that runs the helper's REAL queries against
+ * hand-built rows, so the checks cover the query shape (tenancy, dateKey, the
+ * legacy `date` fallback, filters) as well as the rules applied afterwards.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any -- the in-memory stand-in for
    Mongo below evaluates untyped documents and query objects. */
@@ -16,6 +16,7 @@ delete process.env.LEGACY_DATA_ORG_ID;
 delete process.env.ORG_ID;
 
 import Schedule from '../models/Schedule';
+import ScheduleDay from '../models/ScheduleDay';
 import {
   customDateFields,
   customRowDateKey,
@@ -102,6 +103,8 @@ function matches(doc: Doc, query: Doc): boolean {
 }
 
 let rows: Doc[] = [];
+/** ScheduleDay rows. None, unless a check is about publishing. */
+let days: Doc[] = [];
 const queries: Doc[] = [];
 function chain(result: () => any) {
   const self: any = {
@@ -111,16 +114,23 @@ function chain(result: () => any) {
   };
   return self;
 }
-(Schedule as any).find = (query: Doc) => {
-  queries.push(query);
-  return chain(() =>
-    rows.filter((row) => matches(row, query)).map((row) => ({ ...row })),
-  );
-};
-(Schedule as any).findOne = (query: Doc) => {
-  queries.push(query);
-  return chain(() => rows.find((row) => matches(row, query)) ?? null);
-};
+for (const [model, stored] of [
+  [Schedule, () => rows],
+  [ScheduleDay, () => days],
+] as [any, () => Doc[]][]) {
+  model.find = (query: Doc) => {
+    queries.push(query);
+    return chain(() =>
+      stored()
+        .filter((row) => matches(row, query))
+        .map((row) => ({ ...row })),
+    );
+  };
+  model.findOne = (query: Doc) => {
+    queries.push(query);
+    return chain(() => stored().find((row) => matches(row, query)) ?? null);
+  };
+}
 
 // ── Fixtures ────────────────────────────────────────────────────────────────
 // Wednesday 16 Dec 2026. Tuesday is the 15th, Thursday the 17th.
@@ -610,7 +620,42 @@ async function main() {
     ],
   );
 
-  // 5. /live: current and next class by the IST clock.
+  // 5. Published days (ScheduleDay). The checks above are dates whose classes
+  //    were saved before days were published as such; they count as published.
+  days = [
+    // Published with no classes: no weekly fallback.
+    { orgId: ORG, dateKey: '2026-12-16', status: 'published' },
+    // A draft is not a schedule yet.
+    { orgId: ORG, dateKey: '2026-12-15', status: 'draft' },
+  ];
+  const decided = await getClassesForDateRange({
+    orgId: ORG,
+    fromKey: '2026-12-15',
+    toKey: '2026-12-17',
+  });
+  check(
+    'a drafted date stays weekly; one published empty has no classes',
+    decided.map((d) => [d.dateKey, d.source, ids(d.classes)]),
+    [
+      ['2026-12-15', 'weekly', ['tue-midnight']],
+      ['2026-12-16', 'daily', []],
+      ['2026-12-17', 'daily', ['d-thu']],
+    ],
+  );
+  const empty = await getClassesForDate({ orgId: ORG, dateKey: '2026-12-16' });
+  check(
+    'and the same asked one date at a time',
+    [empty.source, empty.classes],
+    ['daily', []],
+  );
+  check(
+    "another organization's published day is not this one's",
+    await dateHasDailySchedule({ orgId: OTHER, dateKey: '2026-12-16' }),
+    false,
+  );
+  days = [];
+
+  // 6. /live: current and next class by the IST clock.
   rows = [
     ...baseRows,
     daily({

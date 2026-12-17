@@ -209,8 +209,10 @@ export interface Harness {
 
 export async function bootScheduleRouter(): Promise<Harness> {
   const router = require('../../src/routes/api/scheduleRoutes').default;
+  const days = require('../../src/routes/api/scheduleDayRoutes').default;
   const app = express();
   app.use(express.json());
+  app.use('/api/schedule/days', days);
   app.use('/api/schedule', router);
   const server = http.createServer(app);
   await new Promise<void>((resolve) =>

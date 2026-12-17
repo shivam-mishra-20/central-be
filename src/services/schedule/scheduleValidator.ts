@@ -10,7 +10,7 @@
  * SAME rules through this engine:
  *   - POST /api/schedule           (manual single entry)
  *   - PUT  /api/schedule/:id       (manual edit)
- *   - POST /api/schedule/bulk[/validate]  (AI import review + commit)
+ *   - an import's draft, and publishing it  (dayChecks.ts)
  * They previously carried three separate copies of the logic, which is how they
  * came to disagree about what a conflict even is.
  *

@@ -85,7 +85,11 @@ same('none is missing from both lists', mentioning.filter((f) => !listed.has(f) 
 same('every listed field exists', [...listed].filter((f) => !pathsOf.get(f.split('.')[0])?.has(f.slice(f.indexOf('.') + 1))), []);
 const shape = (f: (typeof BATCH_NAME_FIELDS)[number]) => {
   const instance = f.model.schema.path(f.path)?.instance;
-  return f.holds === 'one' ? instance === 'String' : f.holds === 'list' ? instance === 'Array' : f.model.schema.path(f.path.split('.')[0])?.instance === 'Array';
+  if (f.holds === 'one') return instance === 'String';
+  if (f.holds === 'list') return instance === 'Array';
+  const [list, leaf] = f.path.split('.');
+  const entries = f.model.schema.path(list) as unknown as { instance?: string; schema?: mongoose.Schema } | undefined;
+  return entries?.instance === 'Array' && entries.schema?.path(leaf)?.instance === (f.holds === 'entries' ? 'String' : 'Array');
 };
 same('each is the shape the rename expects', BATCH_NAME_FIELDS.filter((f) => !shape(f)).map((f) => `${f.model.modelName}.${f.path}`), []);
 

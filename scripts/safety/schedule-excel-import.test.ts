@@ -1,17 +1,18 @@
 /**
- * The daily schedule workbook → the review screen → saved (schedule-import
- * phase 4), over HTTP through the real router (scheduleRouteHarness.ts).
+ * The daily schedule workbook → the date's draft → published (schedule-import
+ * phases 4 and 5), over HTTP through the real router (scheduleRouteHarness.ts).
  *
  *   1. the 16-12-2026 sheet: every row and every flag
  *   2. labels that match nothing
  *   3. who may upload, and what files
- *   4. settling the flags and saving through /bulk
+ *   4. settling the flags of the draft, and publishing it
  *   5. "Remember this": the names saved from the review are known next time
  *   6. the institute's real sheet, when fixtures/daily-schedule-real.xlsx exists
  *
  * The workbook is built in memory by fixtures/make-schedule-workbook.ts. The
  * file reader and the cell rules have their own suite:
- * schedule-excel-reader.test.ts.
+ * schedule-excel-reader.test.ts. So do versions and who is told what:
+ * schedule-days.test.ts.
  *
  *   npx ts-node --transpile-only scripts/safety/schedule-excel-import.test.ts
  */
@@ -304,7 +305,7 @@ async function main() {
       { subject: 'Biology', subjectId: subjectId('Biology') },
     );
     eq(
-      'nothing was saved, and nobody was told',
+      'nothing is on the timetable, and nobody was told',
       [rowsIn('Schedule').length, sent.length],
       [0, 0],
     );
@@ -357,7 +358,7 @@ async function main() {
       ],
     });
     r = await upload(workbook, { date: SHEET_DATE }, coordinator);
-    eq('the permissions are the bulk import’s', r.status, 200);
+    eq('a role that may change the timetable may', r.status, 200);
 
     const tooBig = Buffer.alloc(10 * 1024 * 1024 + 1);
     const notOne = Buffer.from('not a workbook'.repeat(9));
@@ -416,26 +417,29 @@ async function main() {
       [400, 'TAB_NOT_FOUND'],
     );
 
-    section('Settling the flags, and saving');
-    const post = (path: string, entries: unknown, source?: string) =>
-      api.call('POST', `/api/schedule/bulk${path}`, admin, {
-        date: SHEET_DATE,
-        entries,
-        source,
+    section('Settling the flags, and publishing');
+    const save = (entries: unknown, type = 'excel') =>
+      api.call('PUT', `/api/schedule/days/${SHEET_DATE}/draft`, admin, {
+        rows: entries,
+        source: { type },
+        replace: true,
       });
+    const publish = () =>
+      api.call('POST', `/api/schedule/days/${SHEET_DATE}/publish`, admin);
     const rules = (body: any) =>
       body.issues.map((i: any) => `${i.severity} ${i.rule}`);
-    r = await post('', day.entries, 'excel');
+    await save(day.entries);
+    r = await publish();
     check(
-      'a day with clashes is refused (400), and nothing is saved',
+      'a day with clashes is refused (400), and nothing is published',
       r.status === 400 &&
         r.body.issues.filter((i: any) => i.severity === 'error').length === 4 &&
         rowsIn('Schedule').length === 0,
       j(r.body).slice(0, 300),
     );
     const open = { ...first, startTimeSlot: '20:30', endTimeSlot: '21:30' };
-    r = await post('/validate', [open], 'excel');
-    eq('the same checks run as the admin edits', rules(r.body), [
+    r = await save([open]);
+    eq('the same checks run on every save of the draft', rules(r.body), [
       'error unknownBatch',
       'error unknownTeacher',
       'error unknownRoom',
@@ -449,19 +453,19 @@ async function main() {
       roomText: undefined,
       subject: 'English',
     };
-    r = await post('/validate', [chosen], 'excel');
+    r = await save([chosen]);
     eq(
       'and go once each is settled; "No room" leaves a warning',
       [r.body.valid, rules(r.body)],
       [true, ['warning missingRoom']],
     );
-    r = await post('/validate', [{ ...open, batches: ['8th Nayan'] }], 'excel');
+    r = await save([{ ...open, batches: ['8th Nayan'] }]);
     check(
       'the label itself is never accepted as a batch',
       rules(r.body).includes('error batchMustExist'),
       j(r.body.issues),
     );
-    r = await post('/validate', [open]);
+    r = await save([open], 'photo');
     check(
       'the photo import is not held to them',
       !rules(r.body).some((rule: string) => /unknown|unparsed/.test(rule)),
@@ -472,39 +476,17 @@ async function main() {
       [at('E6').tempId]: { roomNumber: 4 },
       [at('E13').tempId]: teacher('kamal'),
     };
-    r = await post(
-      '',
+    await save(
       day.entries.map((e: any) => ({
         ...e,
         ...(changes[e.tempId] as object | undefined),
       })),
-      'excel',
     );
+    r = await publish();
     check(
-      'with the clashes settled the day is saved (201)',
-      r.status === 201 && r.body.counts.created === 28,
+      'with the clashes settled the day is published',
+      r.status === 200 && r.body.version === 1 && r.body.summary.added === 28,
       j(r.body).slice(0, 400),
-    );
-    r = await upload(workbook);
-    const dayWarning = r.body.issues.filter(
-      (i: any) => i.rule === 'dayHasClasses',
-    );
-    eq(
-      'the same day again: a warning that saving adds to what is there',
-      dayWarning.map((i: any) => [i.severity, i.tempId ?? null, i.message]),
-      [
-        [
-          'warning',
-          null,
-          'This day already has 28 saved classes. Saving adds these to them. To replace them, use Clear Day first.',
-        ],
-      ],
-    );
-    r = await post('/validate', [chosen]);
-    check(
-      'the photo import is as it was',
-      !rules(r.body).some((rule: string) => /dayHasClasses/.test(rule)),
-      j(r.body.issues),
     );
     const saved = (cell: string) =>
       rowsIn('Schedule').filter(
@@ -583,8 +565,9 @@ async function main() {
       'and settle the same sheet the next time',
       describeRows(r.body).filter((row) => /^(B2|C2|D4) /.test(row)),
       [
-        'B2 | 8 Bright Day | 15:30-16:30 | Ayesha Khan | Room 5 | English',
-        'C2 | 8 Bright Day | 15:30-13:30 | Govind Patel | - | Maths | [error timeOrder, warning missingRoom]',
+        // "8th Nayan" and "8th" are now one batch, with two classes at 3:30.
+        'B2 | 8 Bright Day | 15:30-16:30 | Ayesha Khan | Room 5 | English | [error duplicateClass]',
+        'C2 | 8 Bright Day | 15:30-13:30 | Govind Patel | - | Maths | [error timeOrder, warning missingRoom, error duplicateClass]',
         'D4 | 12 JEE | 17:30-18:30 | - | - | - | ?? Parents meeting | [warning missingRoom, warning missingTeacher, error unparsedText, warning subjectMissing]',
       ],
     );

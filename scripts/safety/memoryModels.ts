@@ -9,9 +9,10 @@
  * them is real: the schema (a save still runs validation and the model's
  * pre('validate') hooks), the router, its middleware and handlers.
  *
- * What it does NOT reproduce is MongoDB itself: no indexes, no transactions,
- * no aggregation, and none of the query hooks a plugin registers (the tenancy
- * plugin's filters included). An operator the evaluator does not know throws,
+ * What it does NOT reproduce is MongoDB itself: no indexes, no aggregation,
+ * none of the query hooks a plugin registers (the tenancy plugin's filters
+ * included), and no transactions: `startSession` answers as a server without
+ * them does, so `inTransaction` runs its work with no session. An operator the evaluator does not know throws,
  * so a test can never pass by silently ignoring part of a query.
  *
  * Install it before the first query; `reset()` empties every collection.
@@ -413,6 +414,18 @@ export function installMemoryModels(): void {
   if (installed) return;
   installed = true;
   const Model: any = mongoose.Model;
+
+  (mongoose as any).startSession = async () => ({
+    withTransaction: async () => {
+      throw Object.assign(
+        new Error(
+          'Transaction numbers are only allowed on a replica set member or mongos',
+        ),
+        { code: 20 },
+      );
+    },
+    endSession: async () => undefined,
+  });
 
   Model.find = function (filter: Doc = {}) {
     return new MemoryQuery(this, 'find', filter);

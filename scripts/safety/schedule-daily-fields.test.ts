@@ -360,7 +360,7 @@ async function main() {
       ['manual', 'Room changed'],
     );
 
-    section('Bulk import');
+    section('An import: draft, then publish');
     sent.length = 0;
     const row = (over: Record<string, unknown>) => ({
       tempId: 'x',
@@ -394,10 +394,13 @@ async function main() {
       }),
     ];
     const other = '2026-12-21';
-    r = await api.call('POST', '/api/schedule/bulk/validate', admin, {
-      date: other,
-      entries,
-    });
+    const draft = (rows: unknown[]) =>
+      api.call('PUT', `/api/schedule/days/${other}/draft`, admin, {
+        rows,
+        source: { type: 'photo' },
+        replace: true,
+      });
+    r = await draft(entries);
     const roomIssues = r.body.issues.filter(
       (i: any) => i.field === 'roomNumber',
     );
@@ -418,10 +421,7 @@ async function main() {
       'in those words',
       roomIssues.every((i: any) => /room missing/i.test(i.message)),
     );
-    r = await api.call('POST', '/api/schedule/bulk/validate', admin, {
-      date: other,
-      entries: [row({ roomNumber: 45 })],
-    });
+    r = await draft([row({ roomNumber: 45 })]);
     check(
       'a room that does not exist is still an error',
       r.body.valid === false &&
@@ -438,13 +438,10 @@ async function main() {
       teacherId: id(soniya),
       teacherName: 'Soniya Arora',
     });
-    r = await api.call('POST', '/api/schedule/bulk/validate', admin, {
-      date: other,
-      entries: [
-        { ...entries[1], roomNumber: 4 },
-        { ...soniyaAgain, roomNumber: 5 },
-      ],
-    });
+    r = await draft([
+      { ...entries[1], roomNumber: 4 },
+      { ...soniyaAgain, roomNumber: 5 },
+    ]);
     check(
       'co-teachers clash inside one import too',
       r.body.valid === false &&
@@ -454,10 +451,7 @@ async function main() {
         ),
       j(r.body.issues),
     );
-    r = await api.call('POST', '/api/schedule/bulk/validate', admin, {
-      date: other,
-      entries: [entries[1], soniyaAgain],
-    });
+    r = await draft([entries[1], soniyaAgain]);
     check(
       'with no room on either, they may be one class: a warning, not an error',
       r.body.valid === true &&
@@ -470,16 +464,14 @@ async function main() {
       j(r.body.issues),
     );
 
-    r = await api.call('POST', '/api/schedule/bulk', admin, {
-      date: other,
-      entries,
-    });
+    await draft(entries);
+    r = await api.call('POST', `/api/schedule/days/${other}/publish`, admin);
     check(
-      'saved (201)',
-      r.status === 201 && r.body.created?.length === 3,
+      'published',
+      r.status === 200 && r.body.summary?.added === 3,
       j(r.body),
     );
-    const [a, b, c] = (r.body.created ?? []).map((doc: any) => stored(doc._id));
+    const [a, b, c] = rowsIn('Schedule').filter((x) => x.dateKey === other);
     eq(
       'the note is a note, not part of the subject',
       [a?.subject, a?.notes],
@@ -510,8 +502,8 @@ async function main() {
       (n) => n.fn === 'sendTeacherNotification' && n.args[0] === id(soniya),
     );
     check(
-      'with their own number of classes',
-      /You have 1 class on/.test(String(told?.args[2])),
+      'with their own classes',
+      /^4:30 PM Class 12 JEE, with Kamal Joshi$/.test(String(told?.args[2])),
       j(told),
     );
     const shown = await api.call(

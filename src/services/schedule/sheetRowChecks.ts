@@ -3,8 +3,8 @@
  * the checks the daily sheet needs on top of scheduleValidator.ts.
  *
  * Read from the row as the review screen last sent it, not from the file, so a
- * flag goes away when the admin settles it. Run by `/bulk/validate` and again by
- * `/bulk`, so a row with an error cannot be saved.
+ * flag goes away when the admin settles it. Run on every save of the draft and
+ * again when it is published (dayChecks.ts), so a row with an error cannot be.
  *
  * Pure. Clashes, times and missing rooms are scheduleValidator's.
  */

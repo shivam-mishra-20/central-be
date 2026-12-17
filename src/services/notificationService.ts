@@ -137,11 +137,15 @@ export async function sendScheduleNotification(
 /**
  * Send push notification to a specific teacher
  * Supports both MongoDB ObjectId and Firebase document ID
+ *
+ * `about: 'schedule'` files it as a timetable change, so a tap opens the
+ * timetable and an open timetable refreshes, as it does for students.
  */
 export async function sendTeacherNotification(
   teacherId: string,
   title: string,
-  body: string
+  body: string,
+  about: 'leave' | 'schedule' = 'leave'
 ) {
   try {
     console.log('[sendTeacherNotification] Looking for teacher:', teacherId);
@@ -175,10 +179,12 @@ export async function sendTeacherNotification(
     // ── Persist in-app notification to MongoDB regardless of push token ──────
     const teacherNotification = await Notification.create({
       userId: teacher._id,
-      type: 'leave' as const,
+      type: about,
       title,
       message: body,
-      data: { type: 'leave', role: 'teacher', screen: '/(teacher)/more' },
+      data: about === 'schedule'
+        ? { type: 'schedule_update', role: 'teacher', screen: '/(teacher)/more/schedule' }
+        : { type: 'leave', role: 'teacher', screen: '/(teacher)/more' },
       priority: 'medium' as const,
       read: false,
     }).catch(err => {

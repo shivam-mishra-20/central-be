@@ -5,16 +5,21 @@
  * The daily (custom) schedule is the source of truth. The weekly (regular)
  * timetable is only a fallback for a date that has no daily schedule:
  *
- *   1. If the organization has ANY active custom row on that IST date, the
- *      answer is that date's active custom rows, narrowed by the filters.
+ *   1. If the organization has PUBLISHED that IST date (models/ScheduleDay.ts),
+ *      the answer is that date's active custom rows, narrowed by the filters.
  *      Weekly rows for that weekday are not shown at all, not even for a class
- *      the daily schedule leaves out.
+ *      the daily schedule leaves out, nor for a day published with no classes.
  *   2. Otherwise the answer is the active weekly rows for that weekday whose
  *      validity window (effectiveFrom / effectiveTo) covers the date.
  *
- * "Does this date have a daily schedule?" lives in its own functions
- * (`dateHasDailySchedule`, `datesWithDailySchedule`) so a later phase can
- * change it to "is this date's daily schedule published?" in one place.
+ * "Is this date published?" lives in its own functions (`dateHasDailySchedule`,
+ * `datesWithDailySchedule`). A draft under review is not in the custom rows and
+ * changes nothing here.
+ *
+ * Transitional: a date with custom rows saved before days were published as
+ * such has no ScheduleDay, and counts as published, so its classes do not
+ * disappear. Once scripts/schedule-days-backfill.ts has run everywhere, that
+ * half of the two functions can go.
  *
  * ── Two modes ───────────────────────────────────────────────────────────────
  *   'live' (default) — what screens show. Active weekly rows only, and their
@@ -427,21 +432,25 @@ export function pickLiveClasses<T>(
 
 // ─── Loading ─────────────────────────────────────────────────────────────────
 
-/** The part of the Mongoose model this module uses. */
+/** The part of the Mongoose models this module uses. */
 interface LeanQuery<R> {
   select(fields: string): LeanQuery<R>;
   lean(): PromiseLike<R>;
 }
-interface ScheduleModelLike {
+interface ModelLike {
   find(filter: Query): LeanQuery<ScheduleRow[]>;
   findOne(filter: Query): LeanQuery<ScheduleRow | null>;
 }
 
 // Loaded lazily so this module can be imported before the tenancy plugin is
 // registered (models compile at import time; see server.ts).
-function scheduleModel(): ScheduleModelLike {
+function scheduleModel(): ModelLike {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return require('../../models/Schedule').default as ScheduleModelLike;
+  return require('../../models/Schedule').default as ModelLike;
+}
+function scheduleDayModel(): ModelLike {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require('../../models/ScheduleDay').default as ModelLike;
 }
 
 function scopeFor(orgId?: string | null): Query {
@@ -455,16 +464,24 @@ function withWindowFields(select?: string): string | undefined {
 }
 
 /**
- * Does the organization have a daily schedule for this IST date?
- *
- * Today: any active custom row on the date. A later phase changes this (and
- * `datesWithDailySchedule`) to "has the admin published this date's daily
- * schedule?" — keep every caller going through these two functions.
+ * Has the organization published a daily schedule for this IST date, be it one
+ * with no classes? Keep every caller going through this and
+ * `datesWithDailySchedule`.
  */
 export async function dateHasDailySchedule(options: {
   orgId?: string | null;
   dateKey: string;
 }): Promise<boolean> {
+  const published = await scheduleDayModel()
+    .findOne({
+      ...scopeFor(options.orgId),
+      dateKey: options.dateKey,
+      status: 'published',
+    })
+    .select('_id')
+    .lean();
+  if (published) return true;
+  // Transitional: see the header.
   const row = await scheduleModel()
     .findOne(
       andClauses(scopeFor(options.orgId), dailyRowsClause(options.dateKey)),
@@ -474,23 +491,35 @@ export async function dateHasDailySchedule(options: {
   return !!row;
 }
 
-/** The IST dates in `fromKey`..`toKey` that have a daily schedule. See `dateHasDailySchedule`. */
+/** The published IST dates in `fromKey`..`toKey`. See `dateHasDailySchedule`. */
 export async function datesWithDailySchedule(options: {
   orgId?: string | null;
   fromKey: string;
   toKey: string;
 }): Promise<Set<string>> {
-  const rows = await scheduleModel()
-    .find(
-      andClauses(
-        scopeFor(options.orgId),
-        { scheduleType: 'custom', isActive: true },
-        customRangeClause(options.fromKey, options.toKey),
-      ),
-    )
-    .select('dateKey date')
-    .lean();
-  const dates = new Set<string>();
+  const scope = scopeFor(options.orgId);
+  const [published, rows] = await Promise.all([
+    scheduleDayModel()
+      .find({
+        ...scope,
+        dateKey: { $gte: options.fromKey, $lte: options.toKey },
+        status: 'published',
+      })
+      .select('dateKey')
+      .lean(),
+    // Transitional: see the header.
+    scheduleModel()
+      .find(
+        andClauses(
+          scope,
+          { scheduleType: 'custom', isActive: true },
+          customRangeClause(options.fromKey, options.toKey),
+        ),
+      )
+      .select('dateKey date')
+      .lean(),
+  ]);
+  const dates = new Set(published.map((day) => String(day.dateKey)));
   for (const row of rows) {
     const key = customRowDateKey(row);
     if (key && key >= options.fromKey && key <= options.toKey) dates.add(key);

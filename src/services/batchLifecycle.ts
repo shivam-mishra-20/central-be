@@ -16,6 +16,7 @@ import type { ClientSession, Model } from 'mongoose';
 import Batch, { type IBatch } from '../models/Batch';
 import User from '../models/User';
 import Schedule from '../models/Schedule';
+import ScheduleDayVersion from '../models/ScheduleDayVersion';
 import Exam from '../models/Exam';
 import Homework from '../models/Homework';
 import Material from '../models/Material';
@@ -36,8 +37,11 @@ import { isClassToken } from '../utils/audienceTargeting';
 interface BatchNameField {
   model: Model<any>;
   path: string;
-  /** 'one' name, a 'list' of names, or a name inside each entry of a list. */
-  holds: 'one' | 'list' | 'entries';
+  /**
+   * 'one' name, a 'list' of names, or a name inside each entry of a list, or a
+   * list of names inside each entry.
+   */
+  holds: 'one' | 'list' | 'entries' | 'entry-lists';
 }
 
 /**
@@ -48,6 +52,9 @@ export const BATCH_NAME_FIELDS: BatchNameField[] = [
   { model: User, path: 'batch', holds: 'one' },
   { model: Schedule, path: 'batch', holds: 'one' },
   { model: Schedule, path: 'batches', holds: 'list' },
+  // So that a day restored after the rename still reaches the batch.
+  { model: ScheduleDayVersion, path: 'rows.batch', holds: 'entries' },
+  { model: ScheduleDayVersion, path: 'rows.batches', holds: 'entry-lists' },
   { model: Exam, path: 'batch', holds: 'one' },
   { model: Exam, path: 'assignedTo.groups', holds: 'list' },
   { model: Homework, path: 'assignedBatches', holds: 'list' },
@@ -90,15 +97,21 @@ async function moveName(from: string, to: string, session?: ClientSession): Prom
   // One at a time: a transaction runs its operations in sequence anyway.
   for (const { model, path, holds } of BATCH_NAME_FIELDS) {
     if (path === 'assignedTo.groups' && namesAClass) continue;
-    const [list, leaf] = holds === 'entries' ? path.split('.') : [path, ''];
+    const [list, leaf] = path.split('.');
+    const field = {
+      one: path,
+      list: `${path}.$[item]`,
+      entries: `${list}.$[item].${leaf}`,
+      'entry-lists': `${list}.$[].${leaf}.$[item]`,
+    }[holds];
     const result = await model.updateMany(
       { ...scope, [path]: from },
-      { $set: holds === 'one' ? { [path]: to } : { [`${list}.$[item]${leaf && `.${leaf}`}`]: to } },
+      { $set: { [field]: to } },
       {
         session,
         // A rename is not an edit of each exam and homework; their dates stay.
         timestamps: false,
-        ...(holds === 'one' ? {} : { arrayFilters: [{ [leaf ? `item.${leaf}` : 'item']: from }] }),
+        ...(holds === 'one' ? {} : { arrayFilters: [{ [holds === 'entries' ? `item.${leaf}` : 'item']: from }] }),
       },
     );
     if (result.modifiedCount) moved[`${model.modelName}.${path}`] = result.modifiedCount;
