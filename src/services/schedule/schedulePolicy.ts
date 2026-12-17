@@ -19,16 +19,19 @@ function int(v: string | undefined, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
-/** Severity a rule reports at. 'off' disables the rule entirely. */
-export type RuleSeverity = 'error' | 'warning' | 'off';
+/**
+ * Severity a rule reports at. 'off' disables the rule entirely; 'info' is worth
+ * saying but is not a problem (a combined class) and never asks for a review.
+ */
+export type RuleSeverity = 'error' | 'warning' | 'info' | 'off';
 
 export interface SchedulePolicy {
   /**
-   * THE institute-specific rule this engine was built for. When a single class
-   * splits into batches, those batches legitimately sit together in ONE room at
-   * the SAME time (e.g. 11th JEE B1 and 11th JEE B2, both "Archit sir, Room 4").
-   * Generic school-scheduling logic calls that a room double-booking; here it is
-   * a combined session and entirely valid.
+   * THE institute-specific rule this engine was built for. Batches taught by
+   * the SAME teacher in the SAME room at the SAME time sit together: 9th Sanyam
+   * and 9th ICSE, both "Priyanshu sir P3". Generic school-scheduling logic calls
+   * that a double-booking; here it is one combined class and entirely valid,
+   * whichever classes the batches belong to.
    */
   allowCombinedBatchSessions: boolean;
 
@@ -47,11 +50,26 @@ export interface SchedulePolicy {
    */
   combinedSessionRequiresSameRoom: boolean;
 
-  /** Two different classes in one room at overlapping times. */
+  /** A combined class, said on each of its rows. */
+  combinedClass: RuleSeverity;
+
+  /** Two different teachers in one room at overlapping times. */
   roomDoubleBooking: RuleSeverity;
 
-  /** One teacher in two places at overlapping times. */
+  /**
+   * Two classes in one room at overlapping times when one of them names no
+   * teacher (two tests in one hall). Nothing says two people need the room.
+   */
+  roomSharedWithoutTeacher: RuleSeverity;
+
+  /** One teacher in two rooms at overlapping times. */
   teacherDoubleBooking: RuleSeverity;
+
+  /**
+   * One teacher in two classes at overlapping times when at least one has no
+   * room. They may be sitting together, so nothing says it is two places.
+   */
+  teacherSharedWithoutRoom: RuleSeverity;
 
   /** Booking a teacher who has an approved (non half-day) leave that day. */
   teacherOnApprovedLeave: RuleSeverity;
@@ -82,8 +100,21 @@ export const schedulePolicy: SchedulePolicy = {
   combinedSessionSharesTeacher: bool(process.env.SCHEDULE_COMBINED_SHARES_TEACHER, true),
   combinedSessionRequiresSameRoom: bool(process.env.SCHEDULE_COMBINED_REQUIRES_SAME_ROOM, true),
 
+  combinedClass: 'info',
   roomDoubleBooking: bool(process.env.SCHEDULE_BLOCK_ROOM_DOUBLE_BOOKING, true) ? 'error' : 'off',
+  roomSharedWithoutTeacher: bool(
+    process.env.SCHEDULE_BLOCK_ROOM_DOUBLE_BOOKING,
+    true,
+  )
+    ? 'warning'
+    : 'off',
   teacherDoubleBooking: bool(process.env.SCHEDULE_BLOCK_TEACHER_DOUBLE_BOOKING, true) ? 'error' : 'off',
+  teacherSharedWithoutRoom: bool(
+    process.env.SCHEDULE_BLOCK_TEACHER_DOUBLE_BOOKING,
+    true,
+  )
+    ? 'warning'
+    : 'off',
   teacherOnApprovedLeave: bool(process.env.SCHEDULE_BLOCK_TEACHER_ON_LEAVE, true) ? 'error' : 'off',
 
   roomNumberRange: {

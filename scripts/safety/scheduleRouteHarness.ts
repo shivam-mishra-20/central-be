@@ -197,6 +197,13 @@ export interface Harness {
     user: TestUser | null,
     body?: unknown,
   ): Promise<Reply>;
+  /** A multipart upload: one file, plus form fields. */
+  upload(
+    path: string,
+    user: TestUser | null,
+    file: { field: string; name: string; content: Buffer } | null,
+    fields?: Record<string, string>,
+  ): Promise<Reply>;
   close(): Promise<void>;
 }
 
@@ -210,6 +217,18 @@ export async function bootScheduleRouter(): Promise<Harness> {
     server.listen(0, '127.0.0.1', () => resolve()),
   );
   const port = (server.address() as AddressInfo).port;
+  const replyOf = async (
+    res: Awaited<ReturnType<typeof fetch>>,
+  ): Promise<Reply> => {
+    const raw = await res.text();
+    let parsed: any = raw;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      /* a non-JSON body is itself informative */
+    }
+    return { status: res.status, body: parsed };
+  };
 
   return {
     async call(method, path, user, body) {
@@ -221,14 +240,25 @@ export async function bootScheduleRouter(): Promise<Harness> {
         },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
-      const raw = await res.text();
-      let parsed: any = raw;
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        /* a non-JSON body is itself informative */
-      }
-      return { status: res.status, body: parsed };
+      return replyOf(res);
+    },
+    async upload(path, user, file, fields = {}) {
+      const form = new FormData();
+      for (const [name, value] of Object.entries(fields))
+        form.append(name, value);
+      if (file)
+        form.append(
+          file.field,
+          new Blob([new Uint8Array(file.content)]),
+          file.name,
+        );
+      return replyOf(
+        await fetch(`http://127.0.0.1:${port}${path}`, {
+          method: 'POST',
+          headers: user ? { authorization: `Bearer ${user.token}` } : {},
+          body: form,
+        }),
+      );
     },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };

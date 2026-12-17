@@ -8,8 +8,10 @@
  * disagree about what is happening on a day.
  *
  * Within a room:
- *   - one class's batches sitting together (a combined session, per the
- *     schedule policy) is ONE occupancy carrying every batch;
+ *   - one class's batches sitting together with one teacher (a combined class,
+ *     per the schedule policy) is ONE occupancy carrying every batch;
+ *   - batches of different classes combined the same way stay separate entries,
+ *     and are not a clash;
  *   - the same session seen twice (a weekly row and an identical custom row)
  *     counts once;
  *   - anything else that overlaps is a CLASH — flagged, never hidden.
@@ -80,7 +82,12 @@ function overlaps(a: { start: string; end: string }, b: { start: string; end: st
   return a.start < b.end && b.start < a.end;
 }
 
-function asRuleSession(s: OccupancySession): ScheduleSession {
+/** An occupancy with the people behind `teacherName`, for the combined-class rule. */
+type TaughtSession = OccupancySession & {
+  teachers: { teacherId?: string; teacherName?: string }[];
+};
+
+function asRuleSession(s: TaughtSession): ScheduleSession {
   return {
     classLevel: s.classLevel,
     batch: s.batches[0],
@@ -88,7 +95,7 @@ function asRuleSession(s: OccupancySession): ScheduleSession {
     startTimeSlot: s.start,
     endTimeSlot: s.end,
     roomNumber: s.roomNumber,
-    teacherName: s.teacherName,
+    coTeachers: s.teachers,
   };
 }
 
@@ -103,19 +110,23 @@ export function assembleRoomOccupancy(input: {
 }): Omit<RoomOccupancy, 'generatedAt'> {
   const policy = input.policy ?? getSchedulePolicy();
 
-  const raw: OccupancySession[] = [];
+  const raw: TaughtSession[] = [];
   for (const doc of input.schedules) {
     const type = String(doc?.type || 'class');
     if (type === 'holiday') continue; // a holiday marker occupies no room
     const window = windowOf(doc);
     if (!window) continue;
     const room = Number(doc?.roomNumber);
-    // Everyone teaching it: "Kamal Patel, Soniya Arora".
-    const teacher = [
+    const teachers = [
       doc,
       ...(Array.isArray(doc?.coTeachers) ? doc.coTeachers : []),
-    ]
-      .map((t) => clean(t?.teacherName))
+    ].map((t) => ({
+      teacherId: t?.teacherId ? String(t.teacherId) : undefined,
+      teacherName: clean(t?.teacherName),
+    }));
+    // Everyone teaching it: "Kamal Patel, Soniya Arora".
+    const teacher = teachers
+      .map((t) => t.teacherName)
       .filter((name) => !PLACEHOLDER_NAMES.has(name.toLowerCase()))
       .join(', ');
     raw.push({
@@ -130,6 +141,7 @@ export function assembleRoomOccupancy(input: {
       teacherName: teacher || 'TBA',
       scheduleType: doc?.scheduleType === 'custom' ? 'custom' : 'regular',
       clash: false,
+      teachers,
     });
   }
 
@@ -137,7 +149,7 @@ export function assembleRoomOccupancy(input: {
   // Custom rows first, so a custom copy of a weekly class wins the merge and
   // the occupancy shows as the day's actual (custom) entry.
   raw.sort((a, b) => (a.scheduleType === b.scheduleType ? 0 : a.scheduleType === 'custom' ? -1 : 1));
-  const merged: OccupancySession[] = [];
+  const merged: TaughtSession[] = [];
   for (const session of raw) {
     const twin =
       session.roomNumber === null
@@ -147,7 +159,11 @@ export function assembleRoomOccupancy(input: {
             if (m.start !== session.start || m.end !== session.end) return false;
             const a = asRuleSession(m);
             const b = asRuleSession(session);
-            return isSameSession(a, b) || isCombinedBatchSession(a, b, policy);
+            return (
+              isSameSession(a, b) ||
+              (m.classLevel === session.classLevel &&
+                isCombinedBatchSession(a, b, policy))
+            );
           });
     if (!twin) {
       merged.push({ ...session, batches: [...session.batches], ids: [...session.ids] });
@@ -155,7 +171,10 @@ export function assembleRoomOccupancy(input: {
     }
     for (const id of session.ids) if (!twin.ids.includes(id)) twin.ids.push(id);
     for (const b of session.batches) if (!twin.batches.includes(b)) twin.batches.push(b);
-    if (twin.teacherName === 'TBA' && session.teacherName !== 'TBA') twin.teacherName = session.teacherName;
+    if (twin.teacherName === 'TBA' && session.teacherName !== 'TBA') {
+      twin.teacherName = session.teacherName;
+      twin.teachers = session.teachers;
+    }
   }
 
   // ── Clashes: two different occupancies overlapping in one room ────────────
@@ -164,7 +183,10 @@ export function assembleRoomOccupancy(input: {
       const a = merged[i];
       const b = merged[j];
       if (a.roomNumber === null || a.roomNumber !== b.roomNumber) continue;
-      if (overlaps(a, b)) {
+      if (
+        overlaps(a, b) &&
+        !isCombinedBatchSession(asRuleSession(a), asRuleSession(b), policy)
+      ) {
         a.clash = true;
         b.clash = true;
       }
@@ -184,7 +206,8 @@ export function assembleRoomOccupancy(input: {
     dayOfWeek: input.dayOfWeek,
     holiday: holiday ? { name: clean(holiday.name) || 'Holiday', type: clean(holiday.type) || 'holiday' } : null,
     rooms: input.rooms,
-    sessions: merged,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- left out of the payload
+    sessions: merged.map(({ teachers, ...session }) => session),
   };
 }
 
@@ -199,7 +222,7 @@ export async function loadRoomOccupancy(day: { dateKey: string; start: Date; end
   const { dateKey, start, end } = day;
   const dayOfWeek = weekdayOf(dateKey);
   const fields =
-    'title type subject classLevel batch batches roomNumber startTimeSlot endTimeSlot teacherName coTeachers scheduleType effectiveFrom effectiveTo';
+    'title type subject classLevel batch batches roomNumber startTimeSlot endTimeSlot teacherId teacherName coTeachers scheduleType effectiveFrom effectiveTo';
 
   // 'live' mode, as in the staffroom: an explicit validity window is honoured;
   // createdAt is never used as a start (re-uploading a timetable must not

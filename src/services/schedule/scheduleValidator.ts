@@ -20,6 +20,7 @@
  */
 import { normalizeClassValue } from '../../config/studentBatchConfig';
 import { getSchedulePolicy, RuleSeverity, SchedulePolicy } from './schedulePolicy';
+import { teacherKey } from './sheetLabels';
 
 export interface ScheduleSession {
   /** Draft rows carry tempId; persisted rows carry _id. Either may be absent. */
@@ -42,14 +43,24 @@ export interface ScheduleSession {
   teacherName?: string;
   /** Everyone else teaching it. As busy as the main teacher. */
   coTeachers?: { teacherId?: string; teacherName?: string }[];
+  /** "exam" for a test, which needs no teacher. */
+  type?: string;
   /** Set by the AI import when a field was uncertain. */
   needsReview?: boolean;
+  /** The sheet cell it was read from. Rows from one merged cell share it. */
+  sourceCell?: string;
+  /**
+   * A room the sheet names that is not on the list. Reported by the caller
+   * (sheetRowChecks.ts), so it is not also called a missing room here.
+   */
+  roomText?: string;
 }
 
 export interface ValidationIssue {
   tempId?: string;
   field?: string;
-  severity: 'error' | 'warning';
+  /** 'info' is never a problem: it blocks nothing and needs no review. */
+  severity: 'error' | 'warning' | 'info';
   message: string;
   /** Stable identifier of the rule that produced this, for logs and UI. */
   rule: string;
@@ -144,6 +155,33 @@ export function sessionTeachers(
   return Array.from(byId, ([id, name]) => ({ id, name }));
 }
 
+/** Names that mean "nobody yet". */
+const NO_TEACHER = new Set(['', 'tba', 'tbd', 'n a', 'na', 'none']);
+
+/**
+ * Everyone teaching a session, as compared with another session's: by account,
+ * and by name, because older rows hold a name only. Empty when nobody is named.
+ */
+function teacherKeys(s: ScheduleSession): string[][] {
+  return [
+    { teacherId: s.teacherId, teacherName: s.teacherName },
+    ...(s.coTeachers ?? []),
+  ]
+    .map((teacher) => {
+      const name = teacherKey(teacher.teacherName);
+      return [
+        ...(teacher.teacherId ? [`id:${teacher.teacherId}`] : []),
+        ...(NO_TEACHER.has(name) ? [] : [`name:${name}`]),
+      ];
+    })
+    .filter((keys) => keys.length > 0);
+}
+
+function shareTeacher(a: ScheduleSession, b: ScheduleSession): boolean {
+  const known = new Set(teacherKeys(a).flat());
+  return teacherKeys(b).some((keys) => keys.some((key) => known.has(key)));
+}
+
 export function sessionLabel(s: ScheduleSession): string {
   return `Class ${s.classLevel}${s.batch ? ' ' + s.batch : ''}`;
 }
@@ -164,15 +202,22 @@ export function isSameSession(a: ScheduleSession, b: ScheduleSession): boolean {
 }
 
 /**
- * INSTITUTE RULE (policy.allowCombinedBatchSessions): one class whose batches
- * sit together in one room at one time is a combined session, not a clash.
+ * INSTITUTE RULE (policy.allowCombinedBatchSessions): batches taught by the same
+ * teacher in the same room at one time are one combined class, not a clash.
  *
- *   11th JEE B1  3:30-4:30  Archit sir  Room 4
- *   11th JEE B2  3:30-4:30  Archit sir  Room 4   -> valid, not a conflict
+ *   9th Sanyam  4:30-5:30  Priyanshu sir  P3
+ *   9th ICSE    4:30-5:30  Priyanshu sir  P3   -> one combined class
  *
- * Requires the SAME room by default, which is what keeps the exemption honest:
- * the same teacher against two batches in two DIFFERENT rooms is not combined
- * teaching, it is one person in two places, and stays a conflict.
+ *   9th Sanyam  5:30-6:30  Govind sir     P3
+ *   9th ICSE    5:30-6:30  Chandan sir    P3   -> a clash: two teachers, one room
+ *
+ * The batches may be of different classes. Requires the SAME room by default:
+ * the same teacher against two batches in two DIFFERENT rooms is one person in
+ * two places, and stays a conflict.
+ *
+ * When one of the rows names no teacher, two batches of ONE class sharing a room
+ * are still combined (a test both batches sit): nothing says two people need it.
+ * So are two rows read from one merged cell, whatever the cell says.
  */
 export function isCombinedBatchSession(
   a: ScheduleSession,
@@ -180,13 +225,20 @@ export function isCombinedBatchSession(
   policy: SchedulePolicy = getSchedulePolicy()
 ): boolean {
   if (!policy.allowCombinedBatchSessions) return false;
-  if (!sameClass(a, b)) return false;
-  if (!batchesAreDisjoint(a, b)) return false;
-  if (policy.combinedSessionRequiresSameRoom) {
-    if (a.roomNumber === null || b.roomNumber === null) return false;
-    if (a.roomNumber !== b.roomNumber) return false;
+  const oneClass = sameClass(a, b);
+  // One batch cannot be combined with itself.
+  if (oneClass && !batchesAreDisjoint(a, b)) return false;
+  const shared = shareTeacher(a, b);
+  const bothTaught = teacherKeys(a).length > 0 && teacherKeys(b).length > 0;
+  if (bothTaught && !shared) return false;
+
+  const oneCell = Boolean(a.sourceCell) && a.sourceCell === b.sourceCell;
+  const oneRoom = a.roomNumber !== null && a.roomNumber === b.roomNumber;
+  if (policy.combinedSessionRequiresSameRoom && !oneRoom) {
+    // A merged cell with no room is still one class; with two rooms it is not.
+    if (!oneCell || a.roomNumber !== b.roomNumber) return false;
   }
-  return true;
+  return shared || oneCell || (oneClass && oneRoom);
 }
 
 function push(
@@ -201,43 +253,75 @@ function push(
 /**
  * Resource conflicts between one session and the sessions it might compete
  * with. `others` must already exclude the session itself.
+ *
+ * `siblings`: the others are rows of the same draft, not classes already saved,
+ * so a row for the same batch and time is a second class and not a saved copy.
  */
 export function findSessionConflicts(
   entry: ScheduleSession,
   others: ScheduleSession[],
-  policy: SchedulePolicy = getSchedulePolicy()
+  policy: SchedulePolicy = getSchedulePolicy(),
+  siblings = false,
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
+  const room = entry.roomName || `Room ${entry.roomNumber}`;
 
   for (const other of others) {
     if (!timeRangesOverlap(entry.startTimeSlot, entry.endTimeSlot, other.startTimeSlot, other.endTimeSlot)) {
       continue;
     }
-    if (isSameSession(entry, other)) continue;
+    if (!siblings && isSameSession(entry, other)) continue;
 
     const combined = isCombinedBatchSession(entry, other, policy);
+    const when = `at an overlapping time (${other.startTimeSlot}-${other.endTimeSlot})`;
 
     // A combined session shares its room by definition — that is the whole
     // arrangement — so the room rule does not apply to this pair.
-    if (!combined && entry.roomNumber !== null && entry.roomNumber === other.roomNumber) {
-      push(issues, policy.roomDoubleBooking, {
+    if (combined) {
+      push(issues, policy.combinedClass, {
         tempId: entry.tempId,
-        field: 'roomNumber',
-        rule: 'roomDoubleBooking',
-        message: `${entry.roomName || `Room ${entry.roomNumber}`} is already used by ${sessionLabel(other)} at an overlapping time (${other.startTimeSlot}-${other.endTimeSlot}).`,
+        rule: 'combinedClass',
+        message: `Combined class with ${sessionLabel(other)} (${other.startTimeSlot}-${other.endTimeSlot}).`,
       });
+    } else if (
+      entry.roomNumber !== null &&
+      entry.roomNumber === other.roomNumber
+    ) {
+      const bothTaught =
+        teacherKeys(entry).length > 0 && teacherKeys(other).length > 0;
+      push(
+        issues,
+        bothTaught ? policy.roomDoubleBooking : policy.roomSharedWithoutTeacher,
+        {
+          tempId: entry.tempId,
+          field: 'roomNumber',
+          rule: bothTaught ? 'roomDoubleBooking' : 'roomSharedWithoutTeacher',
+          message: `${room} is already used by ${sessionLabel(other)}${other.teacherName ? ` (${other.teacherName})` : ''} ${when}.`,
+        },
+      );
     }
 
     if (combined && policy.combinedSessionSharesTeacher) continue;
+    const roomsKnown = entry.roomNumber !== null && other.roomNumber !== null;
     const busy = new Set(sessionTeachers(other).map((teacher) => teacher.id));
     for (const teacher of sessionTeachers(entry)) {
       if (!busy.has(teacher.id)) continue;
-      push(issues, policy.teacherDoubleBooking, {
-        tempId: entry.tempId,
-        field: 'teacherId',
-        rule: 'teacherDoubleBooking',
-        message: `${teacher.name || 'This teacher'} is already assigned to ${sessionLabel(other)} at an overlapping time (${other.startTimeSlot}-${other.endTimeSlot}).`,
-      });
+      push(
+        issues,
+        roomsKnown
+          ? policy.teacherDoubleBooking
+          : policy.teacherSharedWithoutRoom,
+        {
+          tempId: entry.tempId,
+          field: 'teacherId',
+          rule: roomsKnown
+            ? 'teacherDoubleBooking'
+            : 'teacherSharedWithoutRoom',
+          message: `${teacher.name || 'This teacher'} is already assigned to ${sessionLabel(other)} ${when}.${
+            roomsKnown ? '' : ' If they sit together, give both the same room.'
+          }`,
+        },
+      );
     }
   }
 
@@ -271,12 +355,14 @@ export function validateSessionFields(
   }
 
   if (entry.roomNumber === null && !entry.roomRejected) {
-    push(issues, policy.missingRoom, {
-      tempId,
-      field: 'roomNumber',
-      rule: 'missingRoom',
-      message: 'Room missing — it will be saved without a room.',
-    });
+    if (!entry.roomText) {
+      push(issues, policy.missingRoom, {
+        tempId,
+        field: 'roomNumber',
+        rule: 'missingRoom',
+        message: 'Room missing — it will be saved without a room.',
+      });
+    }
   } else if (entry.roomNumber === null) {
     push(issues, 'error', {
       tempId, field: 'roomNumber', rule: 'roomRange',
@@ -286,7 +372,8 @@ export function validateSessionFields(
     });
   }
 
-  if (!entry.teacherId && !entry.teacherName) {
+  // A test needs nobody to teach it.
+  if (!entry.teacherId && !entry.teacherName && entry.type !== 'exam') {
     push(issues, policy.missingTeacher, {
       tempId, field: 'teacherName', rule: 'missingTeacher',
       message: 'No teacher assigned — will be saved as TBA.',
@@ -325,7 +412,7 @@ export function validateSessionSet(
     if (!isValidTimeString(entry.startTimeSlot) || !isValidTimeString(entry.endTimeSlot)) return;
 
     const siblings = entries.filter((_, i) => i !== idx);
-    issues.push(...findSessionConflicts(entry, siblings, policy));
+    issues.push(...findSessionConflicts(entry, siblings, policy, true));
     if (existing.length) {
       issues.push(...findSessionConflicts(entry, existing, policy));
     }

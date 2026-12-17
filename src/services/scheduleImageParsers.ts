@@ -21,7 +21,7 @@ import {
   type RoomEntry,
 } from './schedule/sheetLabels';
 
-const CELL_NOTE_KEYWORDS: RegExp[] = [
+export const CELL_NOTE_KEYWORDS: RegExp[] = [
   /extra\s*-?\s*class/i,
   /make\s*-?\s*up/i,
   /doubt\s*-?\s*class/i,

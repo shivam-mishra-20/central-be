@@ -602,8 +602,8 @@ function main() {
       !b.availableBatches.some((x) => orgA['11'].includes(x)),
   );
   check(
-    'the batch gate is only applied inside an organization context',
-    routeSrc.includes('if (currentOrgId()) {'),
+    'the batch gate is applied inside an organization context, and always to the Excel sheet',
+    routeSrc.includes('if (currentOrgId() || fromSheet) {'),
   );
 
   // Existing behaviour: the subject line still reads the same when a batch IS

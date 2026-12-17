@@ -169,6 +169,74 @@ check('placeholder teacher becomes TBA', hall.find((s) => s.kind === 'exam')?.te
 check('no-room class is kept, sorted last', occ.sessions[occ.sessions.length - 1]?.roomNumber, null);
 check('holiday markers occupy nothing', occ.sessions.some((s) => s.ids.includes('h')), false);
 
+// Combined or clash: the teacher decides, as when a class is saved.
+const at = {
+  type: 'class',
+  subject: 'X',
+  startTimeSlot: '16:30',
+  endTimeSlot: '17:30',
+  scheduleType: 'custom',
+};
+const shared = assembleRoomOccupancy({
+  dateKey: '2026-12-15',
+  dayOfWeek: 2,
+  rooms: occRooms,
+  schedules: [
+    {
+      ...at,
+      _id: 'p',
+      classLevel: '9',
+      batches: ['Sanyam'],
+      roomNumber: 1,
+      teacherId: 't1',
+      teacherName: 'Priyanshu Rao',
+    },
+    {
+      ...at,
+      _id: 'q',
+      classLevel: '10',
+      batches: ['ICSE'],
+      roomNumber: 1,
+      teacherId: 't1',
+      teacherName: 'Priyanshu sir',
+    },
+    {
+      ...at,
+      _id: 'r',
+      classLevel: '9',
+      batches: ['Sanyam'],
+      roomNumber: 4,
+      teacherId: 't2',
+      teacherName: 'Govind Patel',
+    },
+    {
+      ...at,
+      _id: 's',
+      classLevel: '9',
+      batches: ['ICSE'],
+      roomNumber: 4,
+      teacherId: 't3',
+      teacherName: 'Chandan Singh',
+    },
+  ],
+  holidays: [],
+});
+check(
+  'one teacher with two classes in one room is no clash',
+  shared.sessions.filter((s) => s.roomNumber === 1).map((s) => s.clash),
+  [false, false],
+);
+check(
+  'two teachers with one class in one room are',
+  shared.sessions.filter((s) => s.roomNumber === 4).map((s) => s.clash),
+  [true, true],
+);
+check(
+  'the payload holds no teacher ids',
+  'teachers' in shared.sessions[0],
+  false,
+);
+
 if (failures > 0) {
   console.log(`\n${failures} check(s) failed`);
   process.exit(1);
