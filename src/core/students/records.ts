@@ -70,6 +70,7 @@ export const STUDENT_LEFT_BEHIND: Record<string, string> = {
   'ExamEvaluation.resultsNotifiedUserIds': 'who was told, as it happened',
   'Course.enrolledStudents': 'an id that matches nobody reaches nobody',
   'Schedule.students': 'an id that matches nobody reaches nobody',
+  'ScheduleDayVersion.rows.students': 'the day as it was published',
   'ClassRequest.studentIds': 'the request as it was made',
   'RoomAllocation.assignments.studentId': 'a printed seating plan',
   'RoomAllocation.lastPublishedRooms.studentId': 'a printed seating plan',

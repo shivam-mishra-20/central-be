@@ -1,12 +1,12 @@
 import { isLegacyDataOwnerRequest } from '../../middlewares/orgScopeGates';
 import { staffHolds } from '../../middlewares/requirePermission';
 import { requireStaffPermission } from '../../middlewares/requirePermission';
+import { createHash } from 'crypto';
 import { Router, Request, Response } from 'express';
 import multer from 'multer';
 import Schedule from '../../models/Schedule';
 import Batch from '../../models/Batch';
 import User from '../../models/User';
-import Leave from '../../models/Leave';
 import AppSetting from '../../models/AppSetting';
 import { authMiddleware, requireRole } from '../../middlewares/authMiddleware';
 import { aiLimiter, uploadLimiter } from '../../middlewares/rateLimiter';
@@ -39,25 +39,24 @@ import { getSchedulePolicy } from '../../services/schedule/schedulePolicy';
 import {
   ROOM_REJECTED_MESSAGE,
   ScheduleSession,
-  ValidationIssue,
-  clampRoomNumber,
   findSessionConflicts,
-  hasBlockingIssue,
   isValidTimeString,
   sessionTeachers,
-  validateSessionSet,
 } from '../../services/schedule/scheduleValidator';
+import {
+  type CoTeacherInput,
+  coTeachersFromInput,
+  isBlank,
+  roomFromInput,
+} from '../../services/schedule/rowInput';
+import { clearDay, recordingEdits, saveDraft } from '../../services/schedule/scheduleDays';
+import { teachersOnLeave } from '../../services/schedule/teacherIdentity';
 import { tenantScope } from '../../core/tenancy';
 import { currentOrgId } from '../../core/tenancy/context';
 import { preservingTenantContext } from '../../core/tenancy/requestContext';
-import { checkEntryBatches } from '../../services/schedule/scheduleBatchResolver';
 import { ScheduleExtractionError, extractScheduleFromImage } from '../../services/schedule/scheduleExtractionService';
 import { importScheduleWorkbook } from '../../services/schedule/scheduleExcelImport';
 import { SheetReadError } from '../../services/schedule/scheduleExcelReader';
-import {
-  checkSheetRows,
-  unknownRoomText,
-} from '../../services/schedule/sheetRowChecks';
 import { cancelTimetableJob, getTimetableJob, startTimetableJob } from '../../services/aiJobs/timetableJobs';
 import { JobRejected, wantsAsync } from '../../services/aiJobs/aiJobService';
 import { requireAiPolicySwitch } from '../../core/ai/featureGate';
@@ -349,49 +348,6 @@ function studentsFromBody(body: any): string[] | undefined {
   return Array.from(new Set(list.map((id) => String(id ?? '').trim()).filter(Boolean)));
 }
 
-const isBlank = (value: unknown): boolean =>
-  value === undefined || value === null || value === '';
-
-/**
- * The room a class is given: a bookable room's number, null for "no room", or
- * 'rejected' when something was named that is not a room it can have.
- */
-function roomFromInput(
-  raw: unknown,
-  bookable: ReadonlySet<number>,
-): number | null | 'rejected' {
-  return isBlank(raw) ? null : (clampRoomNumber(raw, bookable) ?? 'rejected');
-}
-
-type CoTeacherInput = { teacherId?: string; teacherName?: string };
-
-/**
- * The other teachers of a class. `undefined` means "not given" (an edit leaves
- * the stored list alone); an empty list clears it. Each person once, and never
- * the main teacher again. Someone with only a name (nobody on the roster
- * answered to the sheet's text) is kept by that name.
- */
-function coTeachersFromInput(
-  raw: unknown,
-  mainTeacherId: unknown,
-): CoTeacherInput[] | undefined {
-  if (raw === undefined) return undefined;
-  const seen = new Set([String(mainTeacherId ?? '').trim()]);
-  const out: CoTeacherInput[] = [];
-  for (const entry of Array.isArray(raw) ? raw : []) {
-    const teacherId = String(entry?.teacherId ?? '').trim();
-    const teacherName = String(entry?.teacherName ?? '').trim();
-    const key = teacherId || `name:${teacherName.toLowerCase()}`;
-    if ((!teacherId && !teacherName) || seen.has(key)) continue;
-    seen.add(key);
-    out.push({
-      ...(teacherId ? { teacherId } : {}),
-      ...(teacherName ? { teacherName } : {}),
-    });
-  }
-  return out;
-}
-
 /** The same list with each teacher's name read from their account, as for the main teacher. */
 async function withResolvedNames(
   coTeachers: CoTeacherInput[],
@@ -521,7 +477,7 @@ async function resolveTeacherNameAndSync(teacherId: string): Promise<string> {
 }
 
 // ========================
-// CONFLICT CHECKING (shared by POST /, PUT /:scheduleId, and bulk import)
+// CONFLICT CHECKING (shared by POST / and PUT /:scheduleId)
 // ========================
 
 interface ScheduleConflictInput {
@@ -651,19 +607,15 @@ async function checkScheduleConflict(
     isDateKey(input.dateKey)
   ) {
     // Any approved full-day leave overlapping the session's IST day.
-    const teacherLeave = await Leave.findOne({
-      teacherId: { $in: teachers.map((teacher) => teacher.id) },
-      status: 'approved',
-      leaveType: { $ne: 'half_day' },
-      startDate: { $lte: istEndOfDay(input.dateKey) },
-      endDate: { $gte: istStartOfDay(input.dateKey) },
-    });
+    const away = await teachersOnLeave(teachers.map((teacher) => teacher.id), input.dateKey);
+    const absent = teachers.find((teacher) => away.has(teacher.id));
+    const teacherLeave = absent && away.get(absent.id);
     if (teacherLeave) {
       return {
         ok: false,
         status: 400,
         body: {
-          error: `${teachers.find((teacher) => teacher.id === String(teacherLeave.teacherId))?.name || 'This teacher'} is on approved leave on ${formatDateKey(input.dateKey)}`,
+          error: `${absent.name || 'This teacher'} is on approved leave on ${formatDateKey(input.dateKey)}`,
           leaveDetails: {
             startDate: teacherLeave.startDate,
             endDate: teacherLeave.endDate,
@@ -1921,18 +1873,21 @@ router.post('/', authMiddleware, requireTimetableEditor, invalidateCacheOn(['sch
 
     // Teacher-leave overlap for custom schedules is already covered by checkScheduleConflict above.
 
-    const schedule = new Schedule({
-      ...scheduleData,
-      batch: primaryBatch,
-      batches: normalizedBatches,
-      teacherId,
-      teacherName,
+    // A dated class changes its day: that is a new version of the day, and the
+    // people it concerns are told by `recordingEdits`.
+    const schedule = await recordingEdits([dateKey], user.id, (session) =>
+      new Schedule({
+        ...scheduleData,
+        batch: primaryBatch,
+        batches: normalizedBatches,
+        teacherId,
+        teacherName,
         coTeachers,
-      createdBy: user.id
-    });
-    
-    await schedule.save();
-    
+        createdBy: user.id,
+      }).save({ session }),
+    );
+    if (dateKey) return res.status(201).json(schedule);
+
     // Send notifications
     const dayName = scheduleData.dayOfWeek !== undefined ? DAYS_OF_WEEK[scheduleData.dayOfWeek] : '';
     const { combined: labelSlots } = await timeSlotsForOrg();
@@ -1941,9 +1896,7 @@ router.post('/', authMiddleware, requireTimetableEditor, invalidateCacheOn(['sch
     const notificationTitle = `New Class: ${schedule.subject}`;
       const roomText =
         roomNumber === null ? '' : ` in ${roomLabel(roomList, roomNumber)}`;
-    const notificationBody = schedule.scheduleType === 'regular'
-          ? `${schedule.subject} class scheduled every ${dayName} at ${timeLabel}${roomText}`
-          : `${schedule.subject} class on ${formatDateKey(dateKey as string)} at ${timeLabel}${roomText}`;
+    const notificationBody = `${schedule.subject} class scheduled every ${dayName} at ${timeLabel}${roomText}`;
     
     // Notify students
     notifyScheduleAudienceByBatches(
@@ -1971,6 +1924,7 @@ router.post('/', authMiddleware, requireTimetableEditor, invalidateCacheOn(['sch
 // Update schedule - Invalidates schedule caches
 router.put('/:scheduleId', authMiddleware, requireTimetableEditor, invalidateCacheOn(['schedule']), async (req: Request, res: Response) => {
   try {
+    const user = (req as any).user;
       const {
         teacherId,
         batches: rawBatches,
@@ -2110,18 +2064,25 @@ router.put('/:scheduleId', authMiddleware, requireTimetableEditor, invalidateCac
       return res.status(conflictResult.status).json(conflictResult.body);
     }
 
-    const schedule = await Schedule.findOneAndUpdate(
-      { _id: req.params.scheduleId, ...tenantScope() },
-      updateData,
-      { new: true }
+    // The days this changes: the one the class was on and the one it is on now.
+    const daysTouched = [
+      existing.scheduleType === 'custom' ? customRowDateKey(existing) : null,
+      effectiveDateKey,
+    ];
+    const schedule = await recordingEdits(daysTouched, user.id, (session) =>
+      Schedule.findOneAndUpdate(
+        { _id: req.params.scheduleId, ...tenantScope() },
+        updateData,
+        { new: true, session },
+      ),
     );
 
     if (!schedule) {
       return res.status(404).json({ error: 'Schedule not found' });
     }
     
-    // Send update notification
-    notifyScheduleAudienceByBatches(
+    // Send update notification. A dated class's people were told what changed.
+    if (effectiveType !== 'custom') notifyScheduleAudienceByBatches(
       `Schedule Updated: ${schedule.subject}`,
       'Class schedule has been updated. Please check the timetable for details.',
       schedule.classLevel,
@@ -2152,12 +2113,15 @@ router.put('/:scheduleId', authMiddleware, requireTimetableEditor, invalidateCac
  * silently cancel every future Tuesday because one Tuesday was wrong. Weekly
  * slots are ended from their own row, where the consequence is visible.
  *
+ * ── A day with no classes, not a day with no schedule ───────────────────────
+ * The date is published as an empty version, so the weekly timetable does not
+ * come back for it. Restoring the version before undoes a clear; publishing a
+ * new import replaces it. A draft waiting for the date is left alone.
+ *
  * ── Retire, not erase ───────────────────────────────────────────────────────
  * Same rule as the single delete: rows are deactivated, not dropped, so a day
- * that genuinely ran stays in the history every report reads. Every live view
- * filters `isActive`, and so does conflict validation — so a cleared date is
- * immediately free to re-import, which is the common next step. `?hard=true`
- * erases instead, for a day that never ran and should leave no trace.
+ * that genuinely ran stays in the history every report reads. `?hard=true`
+ * erases the rows as well, for a day that never ran.
  */
 router.delete('/date/:date', authMiddleware, requireTimetableEditor, invalidateCacheOn(['schedule']), async (req: Request, res: Response) => {
   try {
@@ -2169,30 +2133,20 @@ router.delete('/date/:date', authMiddleware, requireTimetableEditor, invalidateC
     }
 
     const hard = String(req.query.hard || '') === 'true';
-    // Every custom row on that IST day — by `dateKey`, and by `date` for rows
-    // written before it existed (which an exact `date` match used to miss when
-    // they carried a time of day).
-    const scope = andClauses(
-      {
-        ...tenantScope(),
-        scheduleType: 'custom' as const,
-        ...(hard ? {} : { isActive: true }),
-      },
-      customDateClause(date),
-    );
-
+    const { version, summary } = await clearDay(date, user.id);
+    let cleared = summary.removed;
     if (hard) {
-      const result = await Schedule.deleteMany(scope);
-      console.log(`[schedule] ${user.id} hard-cleared ${result.deletedCount ?? 0} custom session(s) on ${date}`);
-      return res.json({ success: true, cleared: result.deletedCount ?? 0, date, mode: 'deleted' });
+      // Every custom row on that IST day — by `dateKey`, and by `date` for rows
+      // written before it existed.
+      const result = await Schedule.deleteMany(
+        andClauses({ ...tenantScope(), scheduleType: 'custom' as const }, customDateClause(date)),
+      );
+      cleared = result.deletedCount ?? 0;
     }
-
-    const result = await Schedule.updateMany(scope, { $set: { isActive: false } });
-    const cleared = result.modifiedCount ?? 0;
-    console.log(`[schedule] ${user.id} cleared ${cleared} custom session(s) on ${date} (no notifications sent)`);
+    console.log(`[schedule] ${user.id} ${hard ? 'hard-' : ''}cleared ${cleared} custom session(s) on ${date} (no notifications sent)`);
 
     // No notification, by design. See the header.
-    res.json({ success: true, cleared, date, mode: 'deactivated' });
+    res.json({ success: true, cleared, date, mode: hard ? 'deleted' : 'deactivated', version });
   } catch (error: any) {
     console.error('[schedule] clear-date failed:', error);
     res.status(500).json({ error: error.message });
@@ -2223,6 +2177,16 @@ router.delete('/:scheduleId', authMiddleware, requireTimetableEditor, invalidate
     // `?hard=true` is the escape hatch for a row created in error, which never
     // ran and should not appear in any report.
     const hard = String(req.query.hard || '') === 'true';
+    if (schedule.scheduleType === 'custom') {
+      // Custom sessions carry their own single date, so there is nothing to end:
+      // the day simply no longer has it. `recordingEdits` tells its people.
+      const one = { _id: req.params.scheduleId, ...tenantScope() };
+      await recordingEdits([customRowDateKey(schedule)], (req as any).user.id, async (session) => {
+        if (hard) await Schedule.findOneAndDelete(one, { session });
+        else await Schedule.updateOne(one, { $set: { isActive: false } }, { session });
+      });
+      return res.json({ success: true });
+    }
     if (hard) {
       await Schedule.findOneAndDelete({ _id: req.params.scheduleId, ...tenantScope() });
     } else {
@@ -2232,11 +2196,7 @@ router.delete('/:scheduleId', authMiddleware, requireTimetableEditor, invalidate
       const endDate = istEndOfDay(isDateKey(requested) ? requested : todayKey());
 
       schedule.isActive = false;
-      // Custom sessions carry their own single date; an end date on them would
-      // be noise, and a session removed before its date should simply not count.
-      if (schedule.scheduleType === 'regular') {
-        schedule.effectiveTo = endDate;
-      }
+      schedule.effectiveTo = endDate;
       await schedule.save();
     }
 
@@ -2255,13 +2215,12 @@ router.delete('/:scheduleId', authMiddleware, requireTimetableEditor, invalidate
 });
 
 // ========================
-// SCHEDULE IMAGE IMPORT (AI extraction → review → bulk save)
+// SCHEDULE IMAGE IMPORT (AI extraction → draft → publish)
 // ========================
 //
-// Flow: POST /extract-image (vision read, nothing persisted) → admin reviews/edits
-// client-side, calling POST /bulk/validate as they go → POST /bulk (re-validates,
-// then Schedule.insertMany + one consolidated notification per affected batch/teacher).
-// The existing single-entry POST/PUT above are completely untouched by this section.
+// Flow: POST /extract-image (vision read, nothing persisted) → the review screen
+// saves the rows as that date's draft and edits it there → publishing the draft.
+// Drafts and publishing are in scheduleDayRoutes.ts.
 
 const scheduleImageUpload = multer({
   storage: multer.memoryStorage(),
@@ -2370,7 +2329,7 @@ router.delete(
 );
 
 // ========================
-// SCHEDULE EXCEL IMPORT (.xlsx → review → the same bulk save)
+// SCHEDULE EXCEL IMPORT (.xlsx → the date's draft → publish)
 // ========================
 
 const WORKBOOK_MAX_BYTES = 10 * 1024 * 1024; // 10MB
@@ -2420,8 +2379,9 @@ function receiveScheduleWorkbook(
 }
 
 /**
- * Read the day's workbook for the review screen. Nothing is saved, and no AI is
- * involved: the rows come from the sheet's own text, so this answers at once.
+ * Read the day's workbook into that date's draft, in place of any draft it had.
+ * No AI is involved: the rows come from the sheet's own text, so this answers at
+ * once. Nothing is published.
  *
  *   file  the .xlsx
  *   date  the day to import, "YYYY-MM-DD" (today in IST when left out)
@@ -2429,7 +2389,7 @@ function receiveScheduleWorkbook(
  *
  * Answers `status: 'choose-tab'` with the tabs when the date does not settle it,
  * else `status: 'ready'` with the rows, what is open on each (`issues`, the same
- * checks the save runs) and the tab as a table.
+ * checks publishing runs), the tab as a table, and the draft's `updatedAt`.
  */
 router.post(
   '/import-excel',
@@ -2460,8 +2420,30 @@ router.post(
       });
       if (result.status === 'choose-tab') return res.json(result);
 
-      const { issues } = await validateBulkEntries(date, result.entries, {
-        source: 'excel',
+      const review = {
+        sheet: {
+          // Browsers send the name in UTF-8; multer hands it over as Latin-1.
+          fileName: Buffer.from(req.file.originalname, 'latin1').toString('utf8'),
+          tab: result.tab,
+          view: result.sheet,
+          defaultSubjects: result.defaultSubjects,
+        },
+        warnings: result.warnings,
+        summary: result.summary,
+      };
+      const source = {
+        type: 'excel',
+        fileName: review.sheet.fileName,
+        sheetName: result.tab,
+        fileHash: createHash('sha256').update(req.file.buffer).digest('hex'),
+      };
+      const { issues, updatedAt } = await saveDraft({
+        dateKey: date,
+        rows: result.entries,
+        source,
+        review,
+        replace: true,
+        userId: String((req as any).user.id),
       });
       const open = new Set(
         issues
@@ -2471,6 +2453,7 @@ router.post(
       res.json({
         ...result,
         issues,
+        draft: { updatedAt, source },
         summary: {
           ...result.summary,
           needsReview: open.size,
@@ -2492,325 +2475,5 @@ router.post(
     }
   },
 );
-
-/**
- * The batches an incoming review-screen entry names, normalized.
- *
- * Accepts both shapes: `batches: []` from the multi-select, and the older
- * single `batch`. Deduped, blanks dropped, order preserved — the first survives
- * into `Schedule.batch` for the many queries that still read it.
- */
-function entryBatches(entry: any): string[] {
-  const raw = [
-    ...(Array.isArray(entry?.batches) ? entry.batches : []),
-    entry?.batch,
-  ];
-  return Array.from(
-    new Set(raw.map((b) => String(b ?? '').trim()).filter(Boolean)),
-  );
-}
-
-/** Re-exported shape for the bulk routes; the engine owns the definition. */
-type BulkValidationIssue = ValidationIssue;
-
-/**
- * Shared by /bulk/validate (dry-run) and /bulk (commit). This function now only
- * marshals data — every rule, including the institute's combined-batch policy,
- * is evaluated by scheduleValidator against schedulePolicy. Rows of the Excel
- * import also go through sheetRowChecks: unlike a photo, a sheet has no
- * uncertain text, so a name it uses that matches nothing is an error.
- */
-async function validateBulkEntries(
-  date: unknown,
-  entries: unknown,
-  options: {
-    bookable?: ReadonlySet<number>;
-    /** 'excel': the rows came from the daily sheet, which is checked more strictly. */
-    source?: unknown;
-  } = {},
-): Promise<{
-  valid: boolean;
-  issues: BulkValidationIssue[];
-  batchRules?: Record<string, string[]>;
-}> {
-  const issues: BulkValidationIssue[] = [];
-  // The institute's switched-on rooms — the same set the commit uses — and
-  // their names, so a clash reads "Hall A is already used…".
-  const roomList = (await getScheduleRooms()).rooms;
-  const rooms = options.bookable ?? bookableRoomNumbers(roomList);
-  const fromSheet = options.source === 'excel';
-  // An IST calendar day, written exactly "YYYY-MM-DD" (and a real date).
-  const dateStr = typeof date === 'string' ? date.trim() : '';
-
-  if (!isDateKey(dateStr)) {
-    issues.push({ severity: 'error', rule: 'dateRequired', message: 'A valid schedule date (YYYY-MM-DD) is required.' });
-  }
-  if (!Array.isArray(entries) || entries.length === 0) {
-    issues.push({ severity: 'error', rule: 'entriesRequired', message: 'At least one schedule entry is required.' });
-    return { valid: false, issues };
-  }
-
-  const sessions: ScheduleSession[] = (entries as any[]).map((entry) => {
-    const room = roomFromInput(entry?.roomNumber, rooms);
-    return {
-      tempId: entry?.tempId,
-      classLevel: String(entry?.classLevel ?? ''),
-      batch: String(entry?.batch ?? ''),
-      batches: Array.isArray(entry?.batches) ? entry.batches : undefined,
-      startTimeSlot: isValidTimeString(entry?.startTimeSlot)
-        ? entry.startTimeSlot
-        : '',
-      endTimeSlot: isValidTimeString(entry?.endTimeSlot)
-        ? entry.endTimeSlot
-        : '',
-      roomNumber: room === 'rejected' ? null : room,
-      // A room that is not on the list is not the same as no room at all.
-      roomRejected: room === 'rejected',
-      roomName: roomLabel(roomList, entry?.roomNumber),
-      teacherId: entry?.teacherId || undefined,
-      teacherName: entry?.teacherName || undefined,
-      coTeachers: coTeachersFromInput(entry?.coTeachers, entry?.teacherId),
-      type: entry?.type === 'exam' ? 'exam' : 'class',
-      needsReview: !fromSheet && !!entry?.needsReview,
-      ...(fromSheet
-        ? {
-            sourceCell:
-              typeof entry?.sourceCell === 'string'
-                ? entry.sourceCell
-                : undefined,
-            roomText: unknownRoomText(entry ?? {}),
-          }
-        : {}),
-    };
-  });
-
-  // Existing CUSTOM schedules for this date, fetched once so every entry is
-  // compared against an identical DB snapshot (no mid-batch drift) and so the
-  // whole check is one query rather than one per row.
-  // Matched on the IST day (`dateKey`, or `date` for older rows), not an exact
-  // `date`, which missed rows saved with a time of day.
-  let existing: ScheduleSession[] = [];
-  if (isDateKey(dateStr)) {
-    const existingDocs = await Schedule.find(
-      andClauses({ ...tenantScope() }, { scheduleType: 'custom', isActive: true }, customDateClause(dateStr)),
-    )
-      .select(CONFLICT_CANDIDATE_FIELDS)
-      .lean();
-    const { combined: validationSlots } = await timeSlotsForOrg();
-    existing = existingDocs.map((doc) => docToSession(validationSlots, doc));
-  }
-
-  const sheetIssues = fromSheet
-    ? checkSheetRows((entries as any[]).map((entry) => entry ?? {}))
-    : [];
-  issues.push(
-    // "Kept as free text" is true of the other imports; a sheet row's batch is
-    // settled before it can be saved.
-    ...validateSessionSet(sessions, existing).filter(
-      (i) => !(fromSheet && i.rule === 'missingBatch'),
-    ),
-    ...sheetIssues,
-  );
-
-  // Saving adds classes and replaces none, so a corrected sheet uploaded again
-  // would leave the day with both versions.
-  const alreadySaved = existing.filter((session) => session.classLevel).length;
-  if (fromSheet && alreadySaved) {
-    issues.push({
-      severity: 'warning',
-      rule: 'dayHasClasses',
-      message:
-        `This day already has ${alreadySaved} saved ${alreadySaved === 1 ? 'class' : 'classes'}. ` +
-        'Saving adds these to them. To replace them, use Clear Day first.',
-    });
-  }
-
-  // ── Batch identity, checked against the organization's own records ───────
-  // The review screen refuses to submit an unresolved entry, but a client
-  // check is a convenience, not a control: this endpoint accepts whatever JSON
-  // it is posted. This is what actually makes "the timetable image is not the
-  // batch master" true — a name that is not one of the organization's existing
-  // batches for that class cannot be written, whatever the caller sends.
-  //
-  // Skipped without an organization context, where there is no authoritative
-  // list to check against; the tenancy layer already refuses the write itself.
-  // The Excel import always has that list: it refuses to run where it has none.
-  let batchRules: Record<string, string[]> | undefined;
-  if (currentOrgId() || fromSheet) {
-    ({ batchRules } = await getStudentBatchConfigFromDatabase());
-    // Already said for these rows, in the sheet's own words.
-    const said = new Set(
-      sheetIssues.filter((i) => i.rule === 'unknownBatch').map((i) => i.tempId),
-    );
-    issues.push(
-      ...checkEntryBatches(entries as any[], batchRules).filter(
-        (i) => !(i.rule === 'batchSelectionRequired' && said.has(i.tempId)),
-      ),
-    );
-  }
-
-  return { valid: !hasBlockingIssue(issues), issues, batchRules };
-}
-
-// Dry-run validation, called live as the admin edits the review screen. Never writes.
-router.post('/bulk/validate', authMiddleware, requireTimetableEditor, async (req: Request, res: Response) => {
-  try {
-    const { date, entries, source } = req.body || {};
-    const { valid, issues } = await validateBulkEntries(date, entries, { source });
-    res.json({ valid, issues });
-  } catch (error: any) {
-    res.status(400).json({ error: error.message || 'Validation failed' });
-  }
-});
-
-// Confirm & Save Schedule — the only place a bulk import actually writes to Mongo.
-router.post('/bulk', authMiddleware, requireTimetableEditor, invalidateCacheOn(['schedule']), async (req: Request, res: Response) => {
-  try {
-    const user = (req as any).user;
-      const { date, entries, source } = req.body || {};
-
-    // Resolved once and handed to both the check and the write, so the rooms
-    // validated are exactly the rooms saved.
-    const bookable = bookableRoomNumbers((await getScheduleRooms()).rooms);
-    const validation = await validateBulkEntries(date, entries, { bookable, source });
-    if (!validation.valid) {
-      return res.status(400).json({ error: 'Validation failed', issues: validation.issues });
-    }
-
-    // Validated above as a real "YYYY-MM-DD" IST day.
-    const dateKey = String(date).trim();
-    const dateFields = customDateFields(dateKey);
-
-      // Only subjects this organization has; a link to anything else is dropped,
-      // the subject's text is kept either way.
-      const subjectIds = new Set<string>();
-      for (const id of new Set(
-        (entries as any[])
-          .map((entry) => String(entry.subjectId || ''))
-          .filter(Boolean),
-      )) {
-        if (await resolveSubject(id)) subjectIds.add(id);
-      }
-
-    const docs = (entries as any[]).map((entry) => {
-        // As the organization spells them: a class saved under any other spelling
-        // is one its students would never be shown.
-        const allowed =
-          validation.batchRules?.[String(entry.classLevel ?? '').trim()] ?? [];
-        const batches = Array.from(
-          new Set(
-            entryBatches(entry).map(
-              (name) => matchBatchName(name, allowed) ?? name,
-            ),
-          ),
-        );
-        const notes = String(entry.notes ?? entry.note ?? '')
-          .trim()
-          .slice(0, 500);
-      return {
-          scheduleType: 'custom' as const,
-          // A test is an exam; everything else on the sheet is a class.
-          type: entry.type === 'exam' ? ('exam' as const) : ('class' as const),
-          // `dateKey` is what every reader matches; `date` (UTC midnight of the
-          // same day) is kept for readers not yet moved to it.
-          dateKey: dateFields.dateKey,
-          date: dateFields.date,
-          subject:
-            (entry.subject && String(entry.subject).trim()) ||
-            `Class ${entry.classLevel}${batches[0] ? ' · ' + batches[0] : ''}`,
-          ...(subjectIds.has(String(entry.subjectId))
-            ? { subjectId: String(entry.subjectId) }
-            : {}),
-          classLevel: entry.classLevel,
-          // ── A session may belong to SEVERAL batches ────────────────────────
-          // `batches` is the real audience; `batch` is kept as its first element
-          // because a great deal of existing code still queries the single field.
-          // Both are matched on read — `applyBatchFilter` and
-          // `buildStudentClassAudienceClause` already `$or` across the two — so a
-          // combined session reaches every selected batch's students.
-          batch: batches[0] || '',
-          batches,
-          startTimeSlot: entry.startTimeSlot,
-          endTimeSlot: entry.endTimeSlot,
-          // Absent when the row has no room: a room that was named but is not on
-          // the list was refused by validateBulkEntries above.
-          roomNumber: clampRoomNumber(entry.roomNumber, bookable) ?? undefined,
-          teacherId: entry.teacherId || undefined,
-          teacherName: entry.teacherName || undefined,
-          coTeachers:
-            coTeachersFromInput(entry.coTeachers, entry.teacherId) ?? [],
-          notes: notes || undefined,
-          source: source === 'excel' ? ('excel' as const) : ('photo' as const),
-          sourceCell:
-            typeof entry.sourceCell === 'string'
-              ? entry.sourceCell.slice(0, 80)
-              : undefined,
-          createdBy: user.id,
-          isActive: true,
-      };
-    });
-
-    const created = await Schedule.insertMany(docs);
-
-    // One consolidated push per affected batch, and one per affected teacher — never
-    // one per row (a day's import can be 20-30+ rows). Fire-and-forget, same convention
-    // as the existing single-entry POST/PUT/DELETE routes above.
-    const byBatch = new Map<string, { classLevel: string; batch: string; count: number }>();
-    const byTeacher = new Map<string, { teacherName: string; count: number }>();
-
-    for (const doc of created) {
-      // Every batch the session belongs to, not just the first. Keying on
-      // `doc.batch` alone meant the second batch of a combined session was
-      // never told its class had been scheduled.
-      const docBatches = getScheduleBatches(doc);
-      for (const batch of docBatches.length ? docBatches : ['']) {
-        const batchKey = `${doc.classLevel}|${batch}`;
-        const batchGroup = byBatch.get(batchKey);
-        if (batchGroup) batchGroup.count += 1;
-        else byBatch.set(batchKey, { classLevel: doc.classLevel, batch, count: 1 });
-      }
-
-        for (const teacher of sessionTeachers(doc)) {
-          const teacherGroup = byTeacher.get(teacher.id);
-        if (teacherGroup) teacherGroup.count += 1;
-          else
-            byTeacher.set(teacher.id, {
-              teacherName: teacher.name || 'Teacher',
-              count: 1,
-            });
-      }
-    }
-
-    const dateLabel = formatDateKey(dateKey);
-
-    byBatch.forEach((group) => {
-      notifyScheduleAudienceByBatches(
-        'Schedule Updated',
-        `${group.count} class${group.count > 1 ? 'es' : ''} scheduled for you on ${dateLabel}.`,
-        group.classLevel,
-        group.batch ? [group.batch] : []
-      ).catch((err) => console.error('Bulk schedule notification failed:', err));
-    });
-    byTeacher.forEach((info, teacherId) => {
-      sendTeacherNotification(
-        teacherId,
-        'Schedule Updated',
-        `You have ${info.count} class${info.count > 1 ? 'es' : ''} on ${dateLabel}.`
-      ).catch((err) => console.error('Bulk teacher notification failed:', err));
-    });
-
-    res.status(201).json({
-      created,
-      counts: {
-        created: created.length,
-        studentsNotified: byBatch.size,
-        teachersNotified: byTeacher.size,
-      },
-    });
-  } catch (error: any) {
-    console.error('[schedule/bulk] error:', error);
-    res.status(500).json({ error: error.message || 'Failed to save schedule' });
-  }
-});
 
 export default router;

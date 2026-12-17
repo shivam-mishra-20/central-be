@@ -1,7 +1,7 @@
 /**
  * Timetable photo → reviewable schedule entries. Nothing is written to the
- * schedule here; the admin reviews the entries and saves them through
- * POST /api/schedule/bulk.
+ * schedule here; the review screen saves them as the date's draft, and the
+ * admin publishes that (routes/api/scheduleDayRoutes.ts).
  *
  * Moved out of routes/api/scheduleRoutes.ts (2026-11-03) UNCHANGED, so the two
  * ways in run exactly the same code:
