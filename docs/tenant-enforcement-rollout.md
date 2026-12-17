@@ -157,6 +157,9 @@ merges Abhigyan's default batches into another organization's data.
   runs only in the existing system (`serviceRealm() === 'existing'`); on the
   platform runtime it returns before reading or writing anything, even if a
   stored policy names merge rules.
+  *(Update, schedule import Phase 2: the merge no longer runs on any request.
+  It is `scripts/merge-advanced-basic-batches.ts`, dry run by default, with the
+  rule in `src/services/batchMergePlan.ts`.)*
 - Batch create/update accept only `name`, `classLevels`, `isDefault`,
   `description` (a body `orgId` is ignored); a duplicate name within the
   organization answers 409.

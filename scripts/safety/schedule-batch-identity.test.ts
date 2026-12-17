@@ -492,8 +492,18 @@ function main() {
     clearBlock.includes('...tenantScope(),'),
   );
   // Admin authority as a permission, so a narrowed custom role cannot clear a
-  // day by virtue of its role string.
-  check('admin only', clearBlock.includes("staffHolds(req, 'schedule.manage', 'classes.manage')"));
+  // day by virtue of its role string. Since schedule-import phase 2 it is the
+  // route's middleware (the same gate as create, edit and delete); the
+  // behaviour is driven over HTTP by schedule-permissions.test.ts.
+  check(
+    'admin only',
+    clearBlock.startsWith(
+      "router.delete('/date/:date', authMiddleware, requireTimetableEditor,",
+    ) &&
+      routeSrc.includes(
+        "const requireTimetableEditor = requireStaffPermission('schedule.manage', 'classes.manage');",
+      ),
+  );
   // isDateKey: exactly YYYY-MM-DD AND a real calendar day (2026-02-30 is refused).
   check('the date must be a real date', clearBlock.includes('isDateKey(date)'));
 
