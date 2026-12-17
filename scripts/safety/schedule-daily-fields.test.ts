@@ -157,6 +157,26 @@ async function main() {
       j(r.body),
     );
 
+    section('Adding by hand: one combined class, or a clash');
+    const inP4 = aClass({ roomNumber: 6, batch: 'Commerce CBSE' });
+    await post(inP4);
+    r = await post({ ...inP4, classLevel: '12', batch: 'JEE' });
+    check(
+      'the same teacher and room for another class is one combined class',
+      r.status === 201,
+      j(r.body),
+    );
+    r = await post({
+      ...inP4,
+      batch: 'Commerce GSEB',
+      teacherId: id(kamal),
+    });
+    check(
+      'another teacher in that room is refused, even for the same class',
+      r.status === 400 && /is already used by/.test(r.body.error),
+      j(r.body),
+    );
+
     section('Two teachers in one class');
     sent.length = 0;
     const shared = aClass({
@@ -410,18 +430,19 @@ async function main() {
         ),
       j(r.body),
     );
+    const soniyaAgain = row({
+      tempId: 'd',
+      classLevel: '10',
+      startTimeSlot: '17:00',
+      endTimeSlot: '18:00',
+      teacherId: id(soniya),
+      teacherName: 'Soniya Arora',
+    });
     r = await api.call('POST', '/api/schedule/bulk/validate', admin, {
       date: other,
       entries: [
-        entries[1],
-        row({
-          tempId: 'd',
-          classLevel: '10',
-          startTimeSlot: '17:00',
-          endTimeSlot: '18:00',
-          teacherId: id(soniya),
-          teacherName: 'Soniya Arora',
-        }),
+        { ...entries[1], roomNumber: 4 },
+        { ...soniyaAgain, roomNumber: 5 },
       ],
     });
     check(
@@ -430,6 +451,21 @@ async function main() {
         r.body.issues.some(
           (i: any) =>
             i.rule === 'teacherDoubleBooking' && /Soniya/.test(i.message),
+        ),
+      j(r.body.issues),
+    );
+    r = await api.call('POST', '/api/schedule/bulk/validate', admin, {
+      date: other,
+      entries: [entries[1], soniyaAgain],
+    });
+    check(
+      'with no room on either, they may be one class: a warning, not an error',
+      r.body.valid === true &&
+        r.body.issues.some(
+          (i: any) =>
+            i.rule === 'teacherSharedWithoutRoom' &&
+            i.severity === 'warning' &&
+            /Soniya/.test(i.message),
         ),
       j(r.body.issues),
     );

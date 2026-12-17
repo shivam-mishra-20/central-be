@@ -45,3 +45,7 @@ backups/
 # Any other scratch URI file. The two above are the ones that exist today;
 # the glob is what stops the third one from being committed.
 .p6-uri-*
+
+# A real daily schedule holds real names, and so does its test snapshot
+# (scripts/safety/schedule-excel-import.test.ts). The fixture is built by a script.
+scripts/safety/fixtures/daily-schedule-*

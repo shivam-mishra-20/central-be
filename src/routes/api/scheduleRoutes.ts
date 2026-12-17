@@ -52,6 +52,12 @@ import { currentOrgId } from '../../core/tenancy/context';
 import { preservingTenantContext } from '../../core/tenancy/requestContext';
 import { checkEntryBatches } from '../../services/schedule/scheduleBatchResolver';
 import { ScheduleExtractionError, extractScheduleFromImage } from '../../services/schedule/scheduleExtractionService';
+import { importScheduleWorkbook } from '../../services/schedule/scheduleExcelImport';
+import { SheetReadError } from '../../services/schedule/scheduleExcelReader';
+import {
+  checkSheetRows,
+  unknownRoomText,
+} from '../../services/schedule/sheetRowChecks';
 import { cancelTimetableJob, getTimetableJob, startTimetableJob } from '../../services/aiJobs/timetableJobs';
 import { JobRejected, wantsAsync } from '../../services/aiJobs/aiJobService';
 import { requireAiPolicySwitch } from '../../core/ai/featureGate';
@@ -629,8 +635,10 @@ async function checkScheduleConflict(
     coTeachers: input.coTeachers,
   };
 
+  // This screen has no review step to show a warning on, so a possible clash
+  // stops the save here too. Only 'info' (a combined class) passes.
   const blocking = findSessionConflicts(candidate, existingDocs.map((doc) => docToSession(slots, doc)), policy)
-    .find((i) => i.severity === 'error');
+    .find((i) => i.severity !== 'info');
   if (blocking) {
     return { ok: false, status: 400, body: { error: blocking.message } };
   }
@@ -1900,7 +1908,7 @@ router.post('/', authMiddleware, requireTimetableEditor, invalidateCacheOn(['sch
 
       for (const doc of futureCustomDocs) {
         const blocking = findSessionConflicts(candidate, [docToSession(slots, doc)]).find(
-          (i) => i.severity === 'error'
+          (i) => i.severity !== 'info'
         );
         if (blocking) {
           const d = formatDateKey(customRowDateKey(doc) as string);
@@ -2361,6 +2369,130 @@ router.delete(
   },
 );
 
+// ========================
+// SCHEDULE EXCEL IMPORT (.xlsx → review → the same bulk save)
+// ========================
+
+const WORKBOOK_MAX_BYTES = 10 * 1024 * 1024; // 10MB
+
+const scheduleWorkbookUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: WORKBOOK_MAX_BYTES, files: 1 },
+  // The name here, the content in the reader (assertXlsxContent). The type a
+  // browser sends is not checked: for .xlsx it depends on what is installed.
+  fileFilter: (_req, file, cb) =>
+    /\.xlsx$/i.test(String(file.originalname || ''))
+      ? cb(null, true)
+      : cb(
+          new SheetReadError(
+            'NOT_XLSX',
+            'Only Excel workbooks (.xlsx) can be imported here.',
+          ),
+        ),
+});
+
+/** The upload, with a refusal answered in the words the admin should read. */
+function receiveScheduleWorkbook(
+  req: Request,
+  res: Response,
+  next: (err?: unknown) => void,
+) {
+  scheduleWorkbookUpload.single('file')(req, res, (error: unknown) => {
+    if (!error) return next();
+    if (error instanceof SheetReadError) {
+      return res.status(400).json({ error: error.message, code: error.code });
+    }
+    if (
+      error instanceof multer.MulterError &&
+      error.code === 'LIMIT_FILE_SIZE'
+    ) {
+      return res.status(413).json({
+        error:
+          'This workbook is larger than 10 MB. Copy the day’s tab into a new workbook and upload that.',
+        code: 'FILE_TOO_LARGE',
+      });
+    }
+    console.error('[schedule/import-excel] upload failed:', error);
+    return res
+      .status(400)
+      .json({ error: 'The upload was interrupted. Please try again.' });
+  });
+}
+
+/**
+ * Read the day's workbook for the review screen. Nothing is saved, and no AI is
+ * involved: the rows come from the sheet's own text, so this answers at once.
+ *
+ *   file  the .xlsx
+ *   date  the day to import, "YYYY-MM-DD" (today in IST when left out)
+ *   tab   the tab to read, once the admin has had to pick one
+ *
+ * Answers `status: 'choose-tab'` with the tabs when the date does not settle it,
+ * else `status: 'ready'` with the rows, what is open on each (`issues`, the same
+ * checks the save runs) and the tab as a table.
+ */
+router.post(
+  '/import-excel',
+  authMiddleware,
+  requireTimetableEditor,
+  uploadLimiter,
+  preservingTenantContext(receiveScheduleWorkbook),
+  async (req: Request, res: Response) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({ error: 'No workbook uploaded' });
+      }
+      const date = String(req.body?.date ?? '').trim() || todayKey();
+      if (!isDateKey(date)) {
+        return res
+          .status(400)
+          .json({ error: 'A valid schedule date (YYYY-MM-DD) is required.' });
+      }
+      const tab =
+        typeof req.body?.tab === 'string' && req.body.tab
+          ? req.body.tab
+          : undefined;
+
+      const result = await importScheduleWorkbook({
+        buffer: req.file.buffer,
+        dateKey: date,
+        tab,
+      });
+      if (result.status === 'choose-tab') return res.json(result);
+
+      const { issues } = await validateBulkEntries(date, result.entries, {
+        source: 'excel',
+      });
+      const open = new Set(
+        issues
+          .filter((i) => i.tempId && i.severity !== 'info')
+          .map((i) => i.tempId),
+      );
+      res.json({
+        ...result,
+        issues,
+        summary: {
+          ...result.summary,
+          needsReview: open.size,
+          resolved: result.entries.length - open.size,
+        },
+      });
+    } catch (error: unknown) {
+      if (error instanceof SheetReadError) {
+        const status =
+          error.code === 'FILE_UNREADABLE' || error.code === 'NO_SCHEDULE_FOUND'
+            ? 422
+            : 400;
+        return res
+          .status(status)
+          .json({ error: error.message, code: error.code });
+      }
+      console.error('[schedule/import-excel] error:', error);
+      res.status(500).json({ error: 'Failed to read the uploaded workbook.' });
+    }
+  },
+);
+
 /**
  * The batches an incoming review-screen entry names, normalized.
  *
@@ -2384,12 +2516,18 @@ type BulkValidationIssue = ValidationIssue;
 /**
  * Shared by /bulk/validate (dry-run) and /bulk (commit). This function now only
  * marshals data — every rule, including the institute's combined-batch policy,
- * is evaluated by scheduleValidator against schedulePolicy.
+ * is evaluated by scheduleValidator against schedulePolicy. Rows of the Excel
+ * import also go through sheetRowChecks: unlike a photo, a sheet has no
+ * uncertain text, so a name it uses that matches nothing is an error.
  */
 async function validateBulkEntries(
   date: unknown,
   entries: unknown,
-  bookable?: ReadonlySet<number>
+  options: {
+    bookable?: ReadonlySet<number>;
+    /** 'excel': the rows came from the daily sheet, which is checked more strictly. */
+    source?: unknown;
+  } = {},
 ): Promise<{
   valid: boolean;
   issues: BulkValidationIssue[];
@@ -2399,7 +2537,8 @@ async function validateBulkEntries(
   // The institute's switched-on rooms — the same set the commit uses — and
   // their names, so a clash reads "Hall A is already used…".
   const roomList = (await getScheduleRooms()).rooms;
-  const rooms = bookable ?? bookableRoomNumbers(roomList);
+  const rooms = options.bookable ?? bookableRoomNumbers(roomList);
+  const fromSheet = options.source === 'excel';
   // An IST calendar day, written exactly "YYYY-MM-DD" (and a real date).
   const dateStr = typeof date === 'string' ? date.trim() : '';
 
@@ -2431,7 +2570,17 @@ async function validateBulkEntries(
       teacherId: entry?.teacherId || undefined,
       teacherName: entry?.teacherName || undefined,
       coTeachers: coTeachersFromInput(entry?.coTeachers, entry?.teacherId),
-      needsReview: !!entry?.needsReview,
+      type: entry?.type === 'exam' ? 'exam' : 'class',
+      needsReview: !fromSheet && !!entry?.needsReview,
+      ...(fromSheet
+        ? {
+            sourceCell:
+              typeof entry?.sourceCell === 'string'
+                ? entry.sourceCell
+                : undefined,
+            roomText: unknownRoomText(entry ?? {}),
+          }
+        : {}),
     };
   });
 
@@ -2451,7 +2600,30 @@ async function validateBulkEntries(
     existing = existingDocs.map((doc) => docToSession(validationSlots, doc));
   }
 
-  issues.push(...validateSessionSet(sessions, existing));
+  const sheetIssues = fromSheet
+    ? checkSheetRows((entries as any[]).map((entry) => entry ?? {}))
+    : [];
+  issues.push(
+    // "Kept as free text" is true of the other imports; a sheet row's batch is
+    // settled before it can be saved.
+    ...validateSessionSet(sessions, existing).filter(
+      (i) => !(fromSheet && i.rule === 'missingBatch'),
+    ),
+    ...sheetIssues,
+  );
+
+  // Saving adds classes and replaces none, so a corrected sheet uploaded again
+  // would leave the day with both versions.
+  const alreadySaved = existing.filter((session) => session.classLevel).length;
+  if (fromSheet && alreadySaved) {
+    issues.push({
+      severity: 'warning',
+      rule: 'dayHasClasses',
+      message:
+        `This day already has ${alreadySaved} saved ${alreadySaved === 1 ? 'class' : 'classes'}. ` +
+        'Saving adds these to them. To replace them, use Clear Day first.',
+    });
+  }
 
   // ── Batch identity, checked against the organization's own records ───────
   // The review screen refuses to submit an unresolved entry, but a client
@@ -2462,10 +2634,19 @@ async function validateBulkEntries(
   //
   // Skipped without an organization context, where there is no authoritative
   // list to check against; the tenancy layer already refuses the write itself.
+  // The Excel import always has that list: it refuses to run where it has none.
   let batchRules: Record<string, string[]> | undefined;
-  if (currentOrgId()) {
+  if (currentOrgId() || fromSheet) {
     ({ batchRules } = await getStudentBatchConfigFromDatabase());
-    issues.push(...checkEntryBatches(entries as any[], batchRules));
+    // Already said for these rows, in the sheet's own words.
+    const said = new Set(
+      sheetIssues.filter((i) => i.rule === 'unknownBatch').map((i) => i.tempId),
+    );
+    issues.push(
+      ...checkEntryBatches(entries as any[], batchRules).filter(
+        (i) => !(i.rule === 'batchSelectionRequired' && said.has(i.tempId)),
+      ),
+    );
   }
 
   return { valid: !hasBlockingIssue(issues), issues, batchRules };
@@ -2474,9 +2655,9 @@ async function validateBulkEntries(
 // Dry-run validation, called live as the admin edits the review screen. Never writes.
 router.post('/bulk/validate', authMiddleware, requireTimetableEditor, async (req: Request, res: Response) => {
   try {
-    const { date, entries } = req.body || {};
-      const { valid, issues } = await validateBulkEntries(date, entries);
-      res.json({ valid, issues });
+    const { date, entries, source } = req.body || {};
+    const { valid, issues } = await validateBulkEntries(date, entries, { source });
+    res.json({ valid, issues });
   } catch (error: any) {
     res.status(400).json({ error: error.message || 'Validation failed' });
   }
@@ -2491,7 +2672,7 @@ router.post('/bulk', authMiddleware, requireTimetableEditor, invalidateCacheOn([
     // Resolved once and handed to both the check and the write, so the rooms
     // validated are exactly the rooms saved.
     const bookable = bookableRoomNumbers((await getScheduleRooms()).rooms);
-    const validation = await validateBulkEntries(date, entries, bookable);
+    const validation = await validateBulkEntries(date, entries, { bookable, source });
     if (!validation.valid) {
       return res.status(400).json({ error: 'Validation failed', issues: validation.issues });
     }
