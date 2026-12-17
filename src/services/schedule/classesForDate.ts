@@ -12,7 +12,7 @@
  *   2. Otherwise the answer is the active weekly rows for that weekday whose
  *      validity window (effectiveFrom / effectiveTo) covers the date.
  *
- * "Is this date published?" lives in its own functions (`dateHasDailySchedule`,
+ * "Is this date published?" lives in its own functions (`publishedDayOf`,
  * `datesWithDailySchedule`). A draft under review is not in the custom rows and
  * changes nothing here.
  *
@@ -104,10 +104,19 @@ export interface ClassesForDateOptions {
   select?: string;
 }
 
+/** The daily schedule a date was published with. */
+export interface PublishedDay {
+  /** Null for classes saved before versions were kept, and not changed since. */
+  version: number | null;
+  publishedAt: Date | null;
+}
+
 export interface ClassesForDate<T> {
   dateKey: string;
   weekday: number;
   source: DaySource;
+  /** Absent when it was not looked up: for a range, or a `source` the caller gave. */
+  published?: PublishedDay | null;
   classes: T[];
 }
 
@@ -464,23 +473,27 @@ function withWindowFields(select?: string): string | undefined {
 }
 
 /**
- * Has the organization published a daily schedule for this IST date, be it one
- * with no classes? Keep every caller going through this and
- * `datesWithDailySchedule`.
+ * The daily schedule the organization has published for this IST date, be it
+ * one with no classes; null when there is none. Keep every caller going
+ * through this and `datesWithDailySchedule`.
  */
-export async function dateHasDailySchedule(options: {
+export async function publishedDayOf(options: {
   orgId?: string | null;
   dateKey: string;
-}): Promise<boolean> {
-  const published = await scheduleDayModel()
+}): Promise<PublishedDay | null> {
+  const day = await scheduleDayModel()
     .findOne({
       ...scopeFor(options.orgId),
       dateKey: options.dateKey,
       status: 'published',
     })
-    .select('_id')
+    .select('publishedVersion publishedAt')
     .lean();
-  if (published) return true;
+  if (day)
+    return {
+      version: Number(day.publishedVersion) || null,
+      publishedAt: day.publishedAt instanceof Date ? day.publishedAt : null,
+    };
   // Transitional: see the header.
   const row = await scheduleModel()
     .findOne(
@@ -488,10 +501,18 @@ export async function dateHasDailySchedule(options: {
     )
     .select('_id')
     .lean();
-  return !!row;
+  return row ? { version: null, publishedAt: null } : null;
 }
 
-/** The published IST dates in `fromKey`..`toKey`. See `dateHasDailySchedule`. */
+/** Whether there is one. See `publishedDayOf`. */
+export async function dateHasDailySchedule(options: {
+  orgId?: string | null;
+  dateKey: string;
+}): Promise<boolean> {
+  return (await publishedDayOf(options)) !== null;
+}
+
+/** The published IST dates in `fromKey`..`toKey`. See `publishedDayOf`. */
 export async function datesWithDailySchedule(options: {
   orgId?: string | null;
   fromKey: string;
@@ -554,11 +575,11 @@ export async function getClassesForDate<T = ScheduleRow>(
   const mode = options.mode ?? 'live';
   const scope = scopeFor(options.orgId);
   const weekday = weekdayOf(dateKey);
-  const source: DaySource =
-    options.source ??
-    ((await dateHasDailySchedule({ orgId: options.orgId, dateKey }))
-      ? 'daily'
-      : 'weekly');
+  const published = options.source
+    ? undefined
+    : await publishedDayOf({ orgId: options.orgId, dateKey });
+  const source: DaySource = options.source ?? (published ? 'daily' : 'weekly');
+  const about = { dateKey, weekday, source, published };
   const filters = filterClauses(options.filters);
 
   if (source === 'daily') {
@@ -566,7 +587,7 @@ export async function getClassesForDate<T = ScheduleRow>(
       andClauses(scope, dailyRowsClause(dateKey), ...filters, options.match),
       options.select,
     );
-    return { dateKey, weekday, source, classes: asRows<T>(sortBySlot(rows)) };
+    return { ...about, classes: asRows<T>(sortBySlot(rows)) };
   }
 
   const weekly = async (match?: Query) => {
@@ -579,7 +600,7 @@ export async function getClassesForDate<T = ScheduleRow>(
   let rows = await weekly(options.match);
   if (rows.length === 0 && options.fallbackMatch)
     rows = await weekly(options.fallbackMatch);
-  return { dateKey, weekday, source, classes: asRows<T>(sortBySlot(rows)) };
+  return { ...about, classes: asRows<T>(sortBySlot(rows)) };
 }
 
 /**

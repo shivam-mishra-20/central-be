@@ -1,14 +1,15 @@
 /**
- * A name is data, never a pattern (schedule-import phase 2, task 2).
+ * A name is data, never a pattern (schedule-import phase 2, task 2), and never
+ * decides whose class it is (phase 6, task 2).
  *
  * The schedule routes used to build a RegExp straight from `user.name`. A
  * teacher called "A.(b" made every one of their requests throw (an
  * unterminated group), and a "." in a name matched any character, so "A.b"
  * also read "AXb"'s classes. Now:
- *   - a teacher's classes are matched by id wherever the row carries one;
- *   - a name decides only for rows with no teacher id, escaped and matched as
- *     the whole string, case-insensitively;
- *   - the class filter on the student list is escaped the same way.
+ *   - a teacher's classes are matched by id only, co-teaching included;
+ *   - classes that name a teacher without an id are linked by a script
+ *     (scripts/schedule-teacher-ids.ts), whose plan is checked here;
+ *   - the class filter on the student list is escaped.
  *
  * Pure checks of the filter (scheduleAudience.ts) against an in-memory query
  * evaluator, then the real routes over HTTP (scheduleRouteHarness.ts).
@@ -29,39 +30,17 @@ import {
 import { matches, seed } from './memoryModels';
 import {
   escapeRegExp,
-  exactNameRegex,
   teacherAudienceClause,
 } from '../../src/services/schedule/scheduleAudience';
+import { planTeacherIds } from '../../src/services/schedule/teacherIdPlan';
 
 const NAME = 'A.(b';
 
 async function main() {
   section('The pattern');
-  let built: RegExp | null = null;
-  let threw = false;
-  try {
-    built = exactNameRegex(NAME);
-  } catch {
-    threw = true;
-  }
-  check(
-    `"${NAME}" builds a pattern instead of throwing`,
-    !threw && built instanceof RegExp,
-  );
-  check(
-    'it matches the name itself, in any case',
-    !!built && built.test('A.(b') && built.test('a.(B'),
-  );
-  for (const other of ['AX(b', 'A.(bc', 'xA.(b', 'A.b', 'A(b', 'A..(b']) {
-    check(`it does not match "${other}"`, !!built && !built.test(other));
-  }
   check(
     'escapeRegExp leaves no metacharacter live',
     new RegExp(`^${escapeRegExp('.*+?^${}()|[]\\')}$`).test('.*+?^${}()|[]\\'),
-  );
-  check(
-    'no name, no pattern',
-    exactNameRegex('  ') === null && exactNameRegex(undefined) === null,
   );
 
   section('Whose rows a teacher sees');
@@ -74,28 +53,75 @@ async function main() {
   );
   check('a row with my Firebase uid', sees({ teacherId: 'fb-me' }));
   check(
-    'an older row that stored my name in teacherId',
-    sees({ teacherId: 'a.(b' }),
+    'a row I teach together with someone else',
+    sees({ teacherId: 'id-other', coTeachers: [{ teacherId: 'fb-me' }] }),
   );
   check(
-    'a row with no teacher id and my name',
-    sees({ teacherName: NAME }) && sees({ teacherId: '', teacherName: NAME }),
+    'NOT a row that has only my name, wherever it is written',
+    !sees({ teacherId: NAME }) &&
+      !sees({ teacherName: NAME }) &&
+      !sees({ teacherId: '', teacherName: NAME }) &&
+      !sees({ teacherId: 'id-other', coTeachers: [{ teacherName: NAME }] }),
   );
   check(
     "NOT a colleague's row that happens to carry my name",
     !sees({ teacherId: 'id-colleague', teacherName: NAME }),
   );
   check(
-    'NOT "AX(b"\'s rows, by id or by name',
-    !sees({ teacherId: 'AX(b' }) && !sees({ teacherName: 'AX(b' }),
-  );
-  check(
-    'NOT a longer name',
-    !sees({ teacherName: 'A.(b Sir' }) && !sees({ teacherId: 'A.(bc' }),
-  );
-  check(
-    'a user with neither ids nor a name matches nothing',
+    'a user with no id matches nothing',
     !matches({ teacherId: '', teacherName: '' }, teacherAudienceClause({})),
+  );
+
+  section('Classes with a name and no id: what the script would link');
+  const accounts = [
+    { _id: 'u1', name: 'Govind  Patel', firebaseUid: 'fb1' },
+    { _id: 'u2', name: 'Nitesh Thakur' },
+    { _id: 'u3', name: 'nitesh thakur' },
+    { _id: 'u4', name: 'Soniya Arora', orgId: 'org-2' },
+  ];
+  const plan = planTeacherIds(
+    [
+      { _id: 1, teacherId: 'u1', teacherName: 'Govind Patel' },
+      { _id: 2, teacherId: 'fb1' },
+      { _id: 3, teacherId: 'govind patel ' },
+      {
+        _id: 4,
+        teacherName: 'GOVIND PATEL',
+        coTeachers: [
+          { teacherId: 'u2' },
+          { teacherId: '', teacherName: 'Govind Patel' },
+        ],
+      },
+      { _id: 5, teacherName: 'Nitesh Thakur' },
+      { _id: 6, teacherName: 'Soniya Arora' },
+      { _id: 7, orgId: 'org-2', teacherName: 'Soniya Arora' },
+      { _id: 8, teacherName: 'TBA' },
+      { _id: 9, teacherId: 'deleted-account', teacherName: 'Govind Patel' },
+    ],
+    accounts,
+  );
+  check(
+    'a whole name that is one teacher’s, in their own organization',
+    JSON.stringify(plan.links.map((l) => [l.rowId, l.field, l.to])) ===
+      JSON.stringify([
+        [3, 'teacherId', 'u1'],
+        [4, 'teacherId', 'u1'],
+        [4, 'coTeachers.1.teacherId', 'u1'],
+        [7, 'teacherId', 'u4'],
+      ]),
+    JSON.stringify(plan.links),
+  );
+  check(
+    'a name two teachers have, and one nobody has, are left for a person',
+    plan.linked === 3 &&
+      JSON.stringify([...plan.several]) ===
+        JSON.stringify([['Nitesh Thakur', 1]]) &&
+      JSON.stringify([...plan.nobody]) ===
+        JSON.stringify([
+          ['Soniya Arora', 1],
+          ['deleted-account', 1],
+        ]),
+    JSON.stringify([plan.linked, [...plan.several], [...plan.nobody]]),
   );
 
   section('Over HTTP');
@@ -160,8 +186,7 @@ async function main() {
     );
     check(
       'and shows only their classes',
-      JSON.stringify(subjects(r.body)) ===
-        JSON.stringify(['Mine by id', 'Mine by name (no id)']),
+      JSON.stringify(subjects(r.body)) === JSON.stringify(['Mine by id']),
       JSON.stringify(subjects(r.body)),
     );
 
@@ -169,8 +194,7 @@ async function main() {
     check(
       'the schedule list answers 200 with only their classes',
       r.status === 200 &&
-        JSON.stringify(subjects(r.body)) ===
-          JSON.stringify(['Mine by id', 'Mine by name (no id)']),
+        JSON.stringify(subjects(r.body)) === JSON.stringify(['Mine by id']),
       `${r.status} ${JSON.stringify(subjects(r.body))}`,
     );
 
@@ -182,8 +206,7 @@ async function main() {
     check(
       "their namesake sees only the namesake's class",
       r.status === 200 &&
-        JSON.stringify(subjects(r.body)) ===
-          JSON.stringify(['Mine by name (no id)', 'Namesake']),
+        JSON.stringify(subjects(r.body)) === JSON.stringify(['Namesake']),
       `${r.status} ${JSON.stringify(subjects(r.body))}`,
     );
 

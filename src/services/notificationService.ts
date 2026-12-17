@@ -80,12 +80,16 @@ function normalizeNotificationData(type: string, data?: any): Record<string, any
 
 /**
  * Send push notifications to users based on class/batch
+ *
+ * `dateKey` ("YYYY-MM-DD" in IST) is the day whose schedule it is about: the
+ * notification carries it as `date`, so a tap opens that day.
  */
 export async function sendScheduleNotification(
   title: string,
   body: string,
   classLevel?: string,
-  batch?: string
+  batch?: string,
+  dateKey?: string
 ) {
   try {
     // Find ALL matching students (even those without a push token) so we can
@@ -115,7 +119,7 @@ export async function sendScheduleNotification(
         type: 'schedule' as const,
         title,
         message: body,
-        data: { type: 'schedule_update' },
+        data: { type: 'schedule_update', ...(dateKey ? { date: dateKey } : {}) },
         priority: 'medium' as const,
         read: false,
       }))
@@ -139,13 +143,15 @@ export async function sendScheduleNotification(
  * Supports both MongoDB ObjectId and Firebase document ID
  *
  * `about: 'schedule'` files it as a timetable change, so a tap opens the
- * timetable and an open timetable refreshes, as it does for students.
+ * timetable and an open timetable refreshes, as it does for students: on the
+ * day `dateKey` when it is about one.
  */
 export async function sendTeacherNotification(
   teacherId: string,
   title: string,
   body: string,
-  about: 'leave' | 'schedule' = 'leave'
+  about: 'leave' | 'schedule' = 'leave',
+  dateKey?: string
 ) {
   try {
     console.log('[sendTeacherNotification] Looking for teacher:', teacherId);
@@ -183,7 +189,12 @@ export async function sendTeacherNotification(
       title,
       message: body,
       data: about === 'schedule'
-        ? { type: 'schedule_update', role: 'teacher', screen: '/(teacher)/more/schedule' }
+        ? {
+            type: 'schedule_update',
+            role: 'teacher',
+            screen: '/(teacher)/more/schedule',
+            ...(dateKey ? { date: dateKey } : {}),
+          }
         : { type: 'leave', role: 'teacher', screen: '/(teacher)/more' },
       priority: 'medium' as const,
       read: false,

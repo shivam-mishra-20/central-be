@@ -713,6 +713,7 @@ function announce(
       bodyOf(message),
       message.classLevel,
       message.batch || undefined,
+      dateKey,
     ).catch(failed);
   for (const message of messages.teachers)
     sendTeacherNotification(
@@ -720,6 +721,7 @@ function announce(
       message.title,
       bodyOf(message),
       'schedule',
+      dateKey,
     ).catch(failed);
   void logAudit(userId, `schedule.day.${action}`, dateKey, {
     version,

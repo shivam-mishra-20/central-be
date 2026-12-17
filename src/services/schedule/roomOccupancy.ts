@@ -25,6 +25,7 @@ import { timeToMinutes } from '../dailyHoursService';
 import { weekdayOf } from '../../utils/istDate';
 import { getClassesForDate } from './classesForDate';
 import { getSchedulePolicy, type SchedulePolicy } from './schedulePolicy';
+import { dayInfoOf, type DayInfo } from './scheduleView';
 import { type ScheduleSession, isCombinedBatchSession, isSameSession } from './scheduleValidator';
 
 export interface OccupancySession {
@@ -46,6 +47,8 @@ export interface OccupancySession {
 
 export interface RoomOccupancy {
   date: string;
+  /** What the classes come from: the published day and its version, or the weekly timetable. */
+  day: DayInfo;
   dayOfWeek: number;
   holiday: { name: string; type: string } | null;
   rooms: ScheduleRoom[];
@@ -107,7 +110,7 @@ export function assembleRoomOccupancy(input: {
   schedules: any[];
   holidays?: { name?: string; type?: string }[];
   policy?: SchedulePolicy;
-}): Omit<RoomOccupancy, 'generatedAt'> {
+}): Omit<RoomOccupancy, 'generatedAt' | 'day'> {
   const policy = input.policy ?? getSchedulePolicy();
 
   const raw: TaughtSession[] = [];
@@ -240,5 +243,9 @@ export async function loadRoomOccupancy(day: { dateKey: string; start: Date; end
     schedules: classes.classes,
     holidays,
   });
-  return { ...assembled, generatedAt: new Date().toISOString() };
+  return {
+    ...assembled,
+    day: dayInfoOf(classes),
+    generatedAt: new Date().toISOString(),
+  };
 }
