@@ -26,8 +26,9 @@
  * administrator is the decision.
  *
  * ── What a parent can read ──────────────────────────────────────────────────
- * Exactly two things, both through this module: the list of wards whose links
- * are VERIFIED, and a verified ward's PUBLISHED results. Every read re-checks
+ * Only what this module reads: the list of wards whose links are VERIFIED, and
+ * a verified ward's PUBLISHED results and progress, attendance and own classes.
+ * Every read re-checks
  * the link in the parent's own organization; a student id in a URL is a
  * question, never an authorization. An archived student is closed to their
  * parents too; the link stays, and works again once the student is restored.
@@ -270,10 +271,12 @@ async function verifiedWard(orgId: string, parentId: string, studentId: string) 
   const student = await withoutTenantScope('guardian:verified-ward', async () => {
     const link = await GuardianLink.findOne({ orgId, parentId, studentId, status: 'verified' }).lean();
     if (!link) return null;
-    return User.findOne({ _id: studentId, orgId, role: 'student', archivedAt: null }).select('name classLevel batch').lean();
+    return User.findOne({ _id: studentId, orgId, role: 'student', archivedAt: null })
+      .select('name role classLevel batch firebaseUid')
+      .lean();
   });
   if (!student) throw new GuardianLinkError('WARD_NOT_VERIFIED', 404, 'No such ward.');
-  return student as { _id: unknown; name?: string; classLevel?: string; batch?: string };
+  return student as { _id: unknown; name?: string; role: string; classLevel?: string; batch?: string };
 }
 
 /**
@@ -355,6 +358,23 @@ export async function wardAttendance(
       total,
       percentage: total ? Math.round((present / total) * 100) : 0,
     },
+  };
+}
+
+/**
+ * A verified ward's classes on one IST date: what the student sees on
+ * GET /api/schedule/day-view?with=day, notes included, without the fields that
+ * are the institute's own (who else is named on a class, where it was imported
+ * from).
+ */
+export async function wardSchedule(orgId: string, parentId: string, studentId: string, dateKey: string) {
+  const student = await verifiedWard(orgId, parentId, studentId);
+  await assertModule(orgId, 'scheduling', 'The timetable');
+  const { loadDayView } = await import('../../services/schedule/scheduleView');
+  const { day, classes } = await loadDayView(student, dateKey, { orgId });
+  return {
+    day,
+    classes: classes.map((row) => ({ ...row, students: undefined, source: undefined, sourceCell: undefined })),
   };
 }
 

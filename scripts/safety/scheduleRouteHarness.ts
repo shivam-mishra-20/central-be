@@ -122,6 +122,8 @@ export interface SentNotification {
 export const sent: SentNotification[] = [];
 
 const notificationService = require('../../src/services/notificationService');
+/** The service itself, to check what it stores. Its pushes still throw (below). */
+export const realNotifications = { ...notificationService };
 for (const name of Object.keys(notificationService)) {
   if (
     typeof notificationService[name] === 'function' &&
@@ -134,7 +136,12 @@ for (const name of Object.keys(notificationService)) {
 }
 const pushDelivery = require('../../src/services/pushDelivery');
 for (const name of Object.keys(pushDelivery)) {
-  if (typeof pushDelivery[name] === 'function' && /^push/.test(name)) {
+  // `pushContentFor` only builds the text and data of a push.
+  if (
+    typeof pushDelivery[name] === 'function' &&
+    /^push/.test(name) &&
+    name !== 'pushContentFor'
+  ) {
     pushDelivery[name] = async () => {
       throw new Error(`pushDelivery.${name} must not run in this test`);
     };
@@ -210,10 +217,12 @@ export interface Harness {
 export async function bootScheduleRouter(): Promise<Harness> {
   const router = require('../../src/routes/api/scheduleRoutes').default;
   const days = require('../../src/routes/api/scheduleDayRoutes').default;
+  const parents = require('../../src/routes/api/parentRoutes').default;
   const app = express();
   app.use(express.json());
   app.use('/api/schedule/days', days);
   app.use('/api/schedule', router);
+  app.use('/api/parent', parents);
   const server = http.createServer(app);
   await new Promise<void>((resolve) =>
     server.listen(0, '127.0.0.1', () => resolve()),

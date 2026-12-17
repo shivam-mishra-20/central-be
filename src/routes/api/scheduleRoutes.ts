@@ -68,7 +68,6 @@ import {
 } from '../../core/config/timeSlots';
 import { getOrgConfiguration, matchClassLevel } from '../../core/config/orgConfig';
 import {
-  type ScheduleRoom,
   bookableRoomNumbers,
   getScheduleRooms,
   planRoomListSave,
@@ -86,10 +85,23 @@ import {
   customOnOrAfterClause,
   customRangeClause,
   customRowDateKey,
-  getClassesForDate,
-  loadLiveSchedule,
 } from '../../services/schedule/classesForDate';
-import { escapeRegExp, teacherAudienceClause } from '../../services/schedule/scheduleAudience';
+import {
+  escapeRegExp,
+  getScheduleBatches,
+  isScheduleStaff,
+  normalizeBatchName,
+  teacherAudienceClause,
+} from '../../services/schedule/scheduleAudience';
+import {
+  coTeachersOf,
+  combineClasses,
+  loadDayView,
+  loadInstituteView,
+  loadLiveView,
+  scheduleFormatter,
+  type DayView,
+} from '../../services/schedule/scheduleView';
 import {
   formatDateKey,
   isDateKey,
@@ -210,10 +222,6 @@ async function batchClassFilter(classLevel: string): Promise<unknown> {
     : { $in: [...new Set([level.key, level.label, ...level.aliases])] };
 }
 
-function normalizeBatchName(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
 function normalizeBatchList(values: unknown, fallback?: unknown): string[] {
   const parsed = Array.isArray(values)
     ? values
@@ -236,23 +244,6 @@ function normalizeBatchList(values: unknown, fallback?: unknown): string[] {
   );
 }
 
-function getScheduleBatches(schedule: any): string[] {
-  const multi = Array.isArray(schedule?.batches)
-    ? schedule.batches
-    : [];
-
-  const normalizedMulti = multi
-    .map((value: unknown) => normalizeBatchName(value))
-    .filter(Boolean);
-
-  if (normalizedMulti.length > 0) {
-    return Array.from(new Set(normalizedMulti));
-  }
-
-  const single = normalizeBatchName(schedule?.batch);
-  return single ? [single] : [];
-}
-
 function applyBatchFilter(query: any, batchValue: unknown): void {
   const normalizedBatch = normalizeBatchName(batchValue);
   if (!normalizedBatch) return;
@@ -261,65 +252,6 @@ function applyBatchFilter(query: any, batchValue: unknown): void {
     { batch: normalizedBatch },
     { batches: normalizedBatch },
   ];
-}
-
-function buildStudentClassAudienceClause(classVariants: string[], userBatch: string) {
-  const normalizedBatch = normalizeBatchName(userBatch);
-  const classClause: any = {
-    classLevel: { $in: classVariants },
-  };
-
-  if (normalizedBatch) {
-    classClause.$or = [
-      { batch: { $in: [normalizedBatch, 'All Batches', 'All'] } },
-      { batches: normalizedBatch },
-      { batches: { $in: ['All Batches', 'All'] } },
-    ];
-    return classClause;
-  }
-
-  classClause.$or = [
-    { batch: { $in: ['', null] } },
-    { batch: { $exists: false } },
-    { batches: { $size: 0 } },
-    { batches: { $exists: false } },
-  ];
-
-  return classClause;
-}
-
-/**
- * Rows a student attends, as /live and /day-view have always matched them:
- * `strict` is their class and batch (or "All"), plus sessions naming them;
- * `relaxed` also accepts rows with no batch, and is tried for the weekly
- * timetable only when `strict` finds nothing.
- */
-function studentAudienceClauses(user: any): { strict: any; relaxed: any } {
-  const userClassLevel = String(user.classLevel || '').replace(/^Class\s*/i, '').trim();
-  const userBatch = user.batch || '';
-  const classLevels = [userClassLevel, `Class ${userClassLevel}`, user.classLevel].filter(Boolean) as string[];
-  const batchValues = userBatch ? [userBatch, 'All Batches', 'All', '', null] : ['All Batches', 'All', '', null];
-  return {
-    strict: {
-      $or: [
-        buildStudentClassAudienceClause(classLevels, userBatch),
-        { students: user.id },
-        { students: user.firebaseUid },
-      ],
-    },
-    relaxed: {
-      classLevel: { $in: classLevels },
-      $or: [
-        { batch: { $in: batchValues } },
-        { batch: { $exists: false } },
-        { batches: { $in: userBatch ? [userBatch, 'All Batches', 'All'] : ['All Batches', 'All'] } },
-        { batches: { $size: 0 } },
-        { batches: { $exists: false } },
-        { students: user.id },
-        { students: user.firebaseUid },
-      ],
-    },
-  };
 }
 
 /** The `date` query value as an IST date key (today when absent), or null when unreadable. */
@@ -1385,7 +1317,8 @@ router.get('/timetable', authMiddleware, async (req: Request, res: Response) => 
         startTimeSlot: schedule.startTimeSlot,
         endTimeSlot: schedule.endTimeSlot,
           roomNumber: schedule.roomNumber ?? null,
-          notes: schedule.notes || '',
+          // May name students, and any student can ask for any batch's grid.
+          notes: isScheduleStaff((req as any).user) ? schedule.notes || '' : '',
           coTeachers: coTeachersOf(schedule),
         teacherName: schedule.teacherName || (schedule.teacherId as any)?.name,
         teacherId: typeof schedule.teacherId === 'object' && schedule.teacherId !== null
@@ -1395,7 +1328,7 @@ router.get('/timetable', authMiddleware, async (req: Request, res: Response) => 
         batches: getScheduleBatches(schedule),
         batchLabel: getScheduleBatches(schedule).join(', ') || normalizeBatchName((schedule as any).batch) || '',
         classLevel: schedule.classLevel,
-        students: schedule.students || [],
+        students: isScheduleStaff((req as any).user) ? schedule.students || [] : [],
       };
     });
 
@@ -1445,34 +1378,27 @@ router.get(
   }
 );
 
-// Get institute-wide view of all classes for a specific date
-/** Ordered by start time, then class, then batch, numbers compared as numbers. Stable. */
-function byClassWithinSlot<T extends Record<string, any>>(rows: T[]): T[] {
-  const text = (v: unknown) => String(v ?? '');
-  return rows
-    .map((row, index) => ({ row, index }))
-    .sort(
-      (a, b) =>
-        text(a.row.startTimeSlot).localeCompare(text(b.row.startTimeSlot), 'en', { numeric: true }) ||
-        text(a.row.classLevel).localeCompare(text(b.row.classLevel), 'en', { numeric: true }) ||
-        text(a.row.batch).localeCompare(text(b.row.batch), 'en', { numeric: true }) ||
-        a.index - b.index,
-    )
-    .map(({ row }) => row);
+/**
+ * `?with=day` answers `{ day, classes }`: the classes, and what they come from
+ * (published version, when it was updated). Without it the day's routes answer
+ * the bare list that apps already installed expect.
+ */
+function sendDay(req: Request, res: Response, view: DayView) {
+  return res.json(req.query.with === 'day' ? view : view.classes);
 }
 
+// Get institute-wide view of all classes for a specific date
 router.get('/institute-view', authMiddleware, async (req: Request, res: Response) => {
   try {
     // The IST date asked for, or today in IST.
     const dateKey = requestedDateKey(req.query.date);
     if (!dateKey) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
 
-    // The date's daily schedule if it has one, else the weekly timetable.
-    // Every class in the institute, so within one time slot they are ordered
-    // by class and batch ("9" before "10") — kept from the route's deleted
-    // duplicate, which sorted the same way.
-    const day = await getClassesForDate({ dateKey });
-    res.json(byClassWithinSlot(day.classes).map(await scheduleFormatter({ dateKey })));
+    const view = await loadInstituteView((req as any).user, dateKey);
+    // One entry per batch, as the timetable editor needs. `?combined=once` is
+    // for reading: a combined class is one entry with all its batches.
+    if (req.query.combined === 'once') view.classes = combineClasses(view.classes);
+    return sendDay(req, res, view);
   } catch (error: any) {
     console.error('Error fetching institute view:', error);
     res.status(500).json({ error: error.message });
@@ -1494,131 +1420,31 @@ router.get('/live', authMiddleware, cacheMiddleware({ ttl: 60, keyFn: (req) => `
     const { combined: liveSlots } = await timeSlotsForOrg();
     let { currentSlot, nextSlot } = getCurrentTimeSlot(liveSlots, now);
 
-    // Normalize class level (remove "Class " prefix if present)
-    const userClassLevel = String(user.classLevel || '').replace(/^Class\s*/i, '').trim();
-    const userBatch = user.batch || '';
-
-    // Whose classes: a student's class and batch, a teacher's own classes;
-    // anyone else sees the whole institute.
-    let match: any;
-    let fallbackMatch: any;
-    if (user.role === 'student') {
-      const audience = studentAudienceClauses(user);
-      match = audience.strict;
-      fallbackMatch = audience.relaxed;
-    } else if (user.role === 'teacher') {
-      match = teacherAudienceClause(user);
-    }
-
-    // Today's classes in IST (the daily schedule if today has one, else the
-    // weekly timetable) and where the IST clock falls in them.
-    const live = await loadLiveSchedule({ now, match, fallbackMatch });
-    const startSlotOf = (s: any) => s?.startTimeSlot || s?.startTimeslot || null;
-    if (live.currentClass) currentSlot = startSlotOf(live.currentClass) || currentSlot;
-    if (live.nextClass) nextSlot = startSlotOf(live.nextClass) || nextSlot;
+    // Their own classes today in IST, and where the IST clock falls in them.
+    const { day, classes, currentClass, nextClass } = await loadLiveView(user, now);
+    if (currentClass) currentSlot = currentClass.startTimeSlot;
+    if (nextClass) nextSlot = nextClass.startTimeSlot;
 
     console.log(
-      `[Schedule Live] User: ${user.name}, Class: ${userClassLevel}, Batch: ${userBatch}, Date: ${live.dateKey} (${live.source}), ${live.classes.length} classes`
+      `[Schedule Live] User: ${user.name}, Class: ${user.classLevel}, Batch: ${user.batch}, Date: ${day.dateKey} (${day.source}), ${classes.length} classes`
     );
 
-    const format = await scheduleFormatter({ dateKey: live.dateKey, now });
     res.json({
-      currentClass: live.currentClass ? format(live.currentClass) : null,
-      nextClass: live.nextClass ? format(live.nextClass) : null,
-      todaySchedule: live.classes.map(format),
+      currentClass,
+      nextClass,
+      todaySchedule: classes,
       currentTime: now.toISOString(),
-      dateKey: live.dateKey,
-      dayOfWeek: live.weekday,
-      source: live.source,
+      dateKey: day.dateKey,
+      dayOfWeek: day.dayOfWeek,
+      source: day.source,
+      day,
       currentSlot,
       nextSlot,
-      debug: {
-        userClass: userClassLevel,
-        userBatch,
-        userRole: user.role,
-        baseQuery: JSON.stringify(match ?? {})
-      }
     });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
 });
-
-/** The other teachers of a stored class, as clients receive them. */
-function coTeachersOf(
-  schedule: any,
-): { teacherId: string; teacherName: string }[] {
-  return (Array.isArray(schedule?.coTeachers) ? schedule.coTeachers : []).map(
-    (teacher: any) => ({
-      teacherId: String(teacher?.teacherId || ''),
-      teacherName: String(teacher?.teacherName || ''),
-    }),
-  );
-}
-
-interface FormatContext {
-  /** The IST date being viewed; weekly rows are placed on it. */
-  dateKey?: string;
-  now?: Date;
-}
-
-/** `formatScheduleResponse` bound to this organization's room names, for `.map()`. */
-async function scheduleFormatter(
-  context: FormatContext = {}
-): Promise<(schedule: any) => ReturnType<typeof formatScheduleResponse>> {
-  const { rooms } = await getScheduleRooms();
-  return (schedule: any) => formatScheduleResponse(schedule, rooms, context);
-}
-
-function formatScheduleResponse(schedule: any, rooms: ScheduleRoom[] = [], context: FormatContext = {}) {
-  // Handle casing for startTimeSlot/startTimeslot
-  const startTime = schedule.startTimeSlot || schedule.startTimeslot || '00:00';
-  const endTime = schedule.endTimeSlot || schedule.endTimeslot || '23:59';
-
-  // The IST day this occurrence is on: a dated row's own day, or the day being
-  // viewed for a weekly row. With neither (a plain listing of the weekly
-  // timetable), status is read against today, as it always was.
-  const rowDateKey = schedule.scheduleType === 'custom' ? customRowDateKey(schedule) : null;
-  const occurrenceKey = rowDateKey || context.dateKey || null;
-  const phase = sessionPhase(occurrenceKey || todayKey(context.now), startTime, endTime, context.now);
-  // 'past' | 'ongoing' | 'upcoming', by the IST clock.
-  const status = phase === 'completed' ? 'past' : phase === 'ongoing' ? 'ongoing' : 'upcoming';
-
-  const batches = getScheduleBatches(schedule);
-
-  return {
-    _id: schedule._id,
-    title: schedule.title,
-    type: schedule.type,
-    subject: schedule.subject,
-    subjectId: schedule.subjectId || undefined,
-    scheduleType: schedule.scheduleType,
-    startTimeSlot: startTime,
-    endTimeSlot: endTime,
-    // Null for a class with no room; `roomName` then reads "No room".
-    roomNumber: schedule.roomNumber ?? null,
-    // The room's current name ("Physics Lab", or "Room 4" by default). Clients
-    // should show this rather than building "Room <number>" themselves, so a
-    // renamed room reads the same everywhere.
-    roomName: roomLabel(rooms, schedule.roomNumber),
-    classLevel: schedule.classLevel,
-    batch: normalizeBatchName(schedule.batch),
-    batches,
-    batchLabel: batches.length > 0 ? batches.join(', ') : 'No Batch',
-    teacherName: schedule.teacherName || 'TBA',
-    teacherId: schedule.teacherId,
-    coTeachers: coTeachersOf(schedule),
-    notes: schedule.notes || '',
-    source: schedule.source || undefined,
-    sourceCell: schedule.sourceCell || undefined,
-    students: schedule.students || [],
-    dayOfWeek: schedule.dayOfWeek,
-    date: schedule.date,
-    // IST "YYYY-MM-DD": a dated row's own day, or the day being viewed.
-    dateKey: occurrenceKey || undefined,
-    status // 'past', 'ongoing', 'upcoming'
-  };
-}
 
 // ========================
 // DAY VIEW - Student's personalized schedule for a specific date
@@ -1638,31 +1464,14 @@ router.get('/day-view', authMiddleware, async (req: Request, res: Response) => {
     const dateKey = requestedDateKey(req.query.date);
     if (!dateKey) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
 
-    // Normalize class level (remove "Class " prefix if present)
-    const userClassLevel = String(user.classLevel || '').replace(/^Class\s*/i, '').trim();
-    const userBatch = user.batch || '';
-
-    // Whose classes: a student's class and batch (relaxed batch match for the
-    // weekly timetable when the strict one finds nothing), a teacher's own
-    // classes; anyone else sees the whole institute.
-    let match: any;
-    let fallbackMatch: any;
-    if (user.role === 'student') {
-      const audience = studentAudienceClauses(user);
-      match = audience.strict;
-      fallbackMatch = audience.relaxed;
-    } else if (user.role === 'teacher') {
-      match = teacherAudienceClause(user);
-    }
-
-    // The date's daily schedule if it has one, else the weekly timetable.
-    const day = await getClassesForDate({ dateKey, match, fallbackMatch });
+    // Their own classes on it.
+    const view = await loadDayView(user, dateKey);
 
     console.log(
-      `[Day View] User: ${user.name}, Class: ${userClassLevel}, Batch: ${userBatch}, Date: ${dateKey} (${day.source}), ${day.classes.length} classes`
+      `[Day View] User: ${user.name}, Class: ${user.classLevel}, Batch: ${user.batch}, Date: ${dateKey} (${view.day.source}), ${view.classes.length} classes`
     );
 
-    res.json(day.classes.map(await scheduleFormatter({ dateKey })));
+    return sendDay(req, res, view);
   } catch (error: any) {
     console.error('Error in day-view:', error);
     res.status(500).json({ error: error.message });
@@ -1723,8 +1532,6 @@ router.get('/', authMiddleware, async (req: Request, res: Response) => {
         { students: user.id }
       ];
     } else if (user.role === 'teacher') {
-      // Match by teacherId OR teacherName (case-insensitive)
-      // Note: Some schedules store teacher name in teacherId field
       query.$or = teacherAudienceClause(user).$or;
     }
 
@@ -1911,7 +1718,8 @@ router.post('/', authMiddleware, requireTimetableEditor, invalidateCacheOn(['sch
       sendTeacherNotification(
           teacher.id,
         `New Class Assigned: ${schedule.subject}`,
-        notificationBody
+        notificationBody,
+        'schedule'
       ).catch(err => console.error('Teacher notification failed:', err));
     }
     
