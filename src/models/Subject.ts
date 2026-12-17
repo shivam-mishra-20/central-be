@@ -20,6 +20,8 @@ export interface ISubject extends Document {
   /** Lowercased, whitespace-collapsed `name`. Derived, never set directly. */
   nameLower: string;
   code?: string;
+  /** Other names the timetable uses ("bio", "english gra"), as `normalizeLabel` writes them. */
+  aliases: string[];
   order: number;
   isActive: boolean;
   createdAt: Date;
@@ -31,6 +33,7 @@ const subjectSchema = new Schema<ISubject>(
     name: { type: String, required: true, trim: true },
     nameLower: { type: String, required: true },
     code: { type: String, trim: true },
+    aliases: [{ type: String, trim: true }],
     order: { type: Number, default: 0 },
     isActive: { type: Boolean, default: true },
   },

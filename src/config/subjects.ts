@@ -29,3 +29,16 @@ export const CURRICULUM_SUBJECTS: string[] = [
   'Applied Mathematics',
   'Computer Science',
 ];
+
+/**
+ * How those subjects are written on a timetable. Used for an organization
+ * still on the list above, and saved with it when the list is first stored;
+ * after that an admin edits them.
+ */
+export const CURRICULUM_SUBJECT_ALIASES: Record<string, string[]> = {
+  Biology: ['bio'],
+  Chemistry: ['chem'],
+  Mathematics: ['maths', 'math'],
+  'Social Studies': ['ss', 'sst', 'social science'],
+  'Computer Science': ['cs', 'computer'],
+};

@@ -5,6 +5,12 @@ export interface IBatch extends Document {
   classLevels: string[];
   isDefault: boolean;
   description?: string;
+  /**
+   * Other names the timetable uses for this batch ("10th adv gseb"), stored as
+   * `normalizeLabel` writes them. Unique in the organization across every
+   * batch's name and aliases: services/batchAliases.ts checks both.
+   */
+  aliases: string[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -17,7 +23,8 @@ const batchSchema = new Schema<IBatch>({
   name: { type: String, required: true },
   classLevels: [{ type: String, required: true }],
   isDefault: { type: Boolean, default: false },
-  description: { type: String }
+    description: { type: String },
+    aliases: [{ type: String, trim: true }],
 }, { timestamps: true });
 
 // Index for efficient queries
@@ -36,5 +43,14 @@ batchSchema.index({ classLevels: 1 });
  * a side effect of deploying this file.
  */
 batchSchema.index({ orgId: 1, name: 1 }, { unique: true });
+
+/**
+ * One alias means one batch. Partial, because MongoDB indexes a missing or
+ * empty list as null, and two batches without aliases must not collide.
+ */
+batchSchema.index(
+  { orgId: 1, aliases: 1 },
+  { unique: true, partialFilterExpression: { aliases: { $type: 'string' } } },
+);
 
 export default mongoose.model<IBatch>('Batch', batchSchema);

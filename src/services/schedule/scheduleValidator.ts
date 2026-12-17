@@ -32,11 +32,16 @@ export interface ScheduleSession {
   batches?: string[];
   startTimeSlot: string;
   endTimeSlot: string;
+  /** Null when the class has no room: it is then compared with nobody's room. */
   roomNumber: number | null;
+  /** A room was named, but it is not one this class can be booked into. */
+  roomRejected?: boolean;
   /** The room's display name, for messages. Falls back to "Room <number>". */
   roomName?: string;
   teacherId?: string;
   teacherName?: string;
+  /** Everyone else teaching it. As busy as the main teacher. */
+  coTeachers?: { teacherId?: string; teacherName?: string }[];
   /** Set by the AI import when a field was uncertain. */
   needsReview?: boolean;
 }
@@ -90,6 +95,10 @@ export function clampRoomNumber(
   return rounded >= min && rounded <= max ? rounded : null;
 }
 
+/** What to say about a room that is not on the list. Rooms may be named, so no "1 to 11". */
+export const ROOM_REJECTED_MESSAGE =
+  'Choose a room from the room list, or leave the room empty — this one is unknown or switched off.';
+
 function normalizeBatchLabel(b: unknown): string {
   return String(b || '').trim().toLowerCase();
 }
@@ -118,6 +127,21 @@ function batchesAreDisjoint(a: ScheduleSession, b: ScheduleSession): boolean {
   if (!as.size || !bs.size) return false; // an unbatched row is not "a different batch"
   for (const x of as) if (bs.has(x)) return false;
   return true;
+}
+
+/** Every teacher of a session who has an id, with a name for messages. */
+export function sessionTeachers(
+  s: Pick<ScheduleSession, 'teacherId' | 'teacherName' | 'coTeachers'>,
+): { id: string; name?: string }[] {
+  const byId = new Map<string, string | undefined>();
+  for (const teacher of [
+    { teacherId: s.teacherId, teacherName: s.teacherName },
+    ...(s.coTeachers ?? []),
+  ]) {
+    const id = teacher.teacherId ? String(teacher.teacherId) : '';
+    if (id && !byId.has(id)) byId.set(id, teacher.teacherName || undefined);
+  }
+  return Array.from(byId, ([id, name]) => ({ id, name }));
 }
 
 export function sessionLabel(s: ScheduleSession): string {
@@ -204,14 +228,15 @@ export function findSessionConflicts(
       });
     }
 
-    const teacherShared = !!entry.teacherId && !!other.teacherId && entry.teacherId === other.teacherId;
-    const teacherExempt = combined && policy.combinedSessionSharesTeacher;
-    if (teacherShared && !teacherExempt) {
+    if (combined && policy.combinedSessionSharesTeacher) continue;
+    const busy = new Set(sessionTeachers(other).map((teacher) => teacher.id));
+    for (const teacher of sessionTeachers(entry)) {
+      if (!busy.has(teacher.id)) continue;
       push(issues, policy.teacherDoubleBooking, {
         tempId: entry.tempId,
         field: 'teacherId',
         rule: 'teacherDoubleBooking',
-        message: `${entry.teacherName || 'This teacher'} is already assigned to ${sessionLabel(other)} at an overlapping time (${other.startTimeSlot}-${other.endTimeSlot}).`,
+        message: `${teacher.name || 'This teacher'} is already assigned to ${sessionLabel(other)} at an overlapping time (${other.startTimeSlot}-${other.endTimeSlot}).`,
       });
     }
   }
@@ -245,12 +270,19 @@ export function validateSessionFields(
     });
   }
 
-  if (entry.roomNumber === null) {
+  if (entry.roomNumber === null && !entry.roomRejected) {
+    push(issues, policy.missingRoom, {
+      tempId,
+      field: 'roomNumber',
+      rule: 'missingRoom',
+      message: 'Room missing — it will be saved without a room.',
+    });
+  } else if (entry.roomNumber === null) {
     push(issues, 'error', {
       tempId, field: 'roomNumber', rule: 'roomRange',
       // Not "between 1 and 11" any more: the rooms are the institute's own
       // list (Schedule page → Manage Rooms), and may be named rather than numbered.
-      message: 'Choose a room from the room list — this one is missing, unknown or switched off.',
+      message: ROOM_REJECTED_MESSAGE,
     });
   }
 

@@ -432,11 +432,13 @@ function main() {
 
   check(
     'the writer stores every selected batch',
-    routeSrc.includes('batches: entryBatches(entry),'),
+    /const batches = Array\.from\(\s*new Set\(\s*entryBatches\(entry\)/.test(
+      routeSrc,
+    ),
   );
   check(
     'and keeps `batch` as the first, for the queries that read the single field',
-    routeSrc.includes("batch: entryBatches(entry)[0] || '',"),
+    routeSrc.includes("batch: batches[0] || '',"),
   );
   check(
     'notifications reach every batch on the session, not just the first',
@@ -567,9 +569,7 @@ function main() {
   );
   check(
     'the route only loads batch data when an organization is present',
-    routeSrc.includes(
-      'orgId ? getStudentBatchConfigFromDatabase() : Promise.resolve(null)',
-    ),
+    routeSrc.includes('orgId ? getBatchMatchData() : Promise.resolve(null)'),
   );
 
   // ══════════════════════════════════════════════════════════════════════════

@@ -219,7 +219,12 @@ export function filterClauses(filters: ClassFilters = {}): Query[] {
       .map((id) => String(id ?? '').trim())
       .filter(Boolean);
     // An empty list matches nothing rather than everything.
-    clauses.push({ teacherId: { $in: ids } });
+    clauses.push({
+      $or: [
+        { teacherId: { $in: ids } },
+        { 'coTeachers.teacherId': { $in: ids } },
+      ],
+    });
   }
   if (filters.room !== undefined && filters.room !== '') {
     const room = Number(filters.room);

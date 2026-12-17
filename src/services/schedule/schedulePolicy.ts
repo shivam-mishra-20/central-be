@@ -67,6 +67,9 @@ export interface SchedulePolicy {
   /** A row with neither teacherId nor teacherName — saved as TBA. */
   missingTeacher: RuleSeverity;
 
+  /** A row with no room at all. (A room that is not on the list is always an error.) */
+  missingRoom: RuleSeverity;
+
   /** A row whose batch text matched no configured batch — kept as free text. */
   missingBatch: RuleSeverity;
 
@@ -89,6 +92,7 @@ export const schedulePolicy: SchedulePolicy = {
   },
 
   missingTeacher: 'warning',
+  missingRoom: 'warning',
   missingBatch: 'warning',
   aiFlaggedRow: 'warning',
 };

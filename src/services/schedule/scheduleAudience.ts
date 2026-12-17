@@ -32,7 +32,8 @@ export function exactNameRegex(name: unknown): RegExp | null {
  * Firebase uid. A name decides only for rows that carry no teacher id — older
  * rows that stored the NAME in `teacherId`, or none at all — so a teacher can
  * never pick up a colleague's classes because the two share a name. The name
- * is escaped and matched as the whole string, case-insensitively.
+ * is escaped and matched as the whole string, case-insensitively. A class they
+ * teach together with someone else is theirs too, by the same two rules.
  */
 export function teacherAudienceClause(user: any): { $or: any[] } {
   const ids = Array.from(
@@ -47,6 +48,7 @@ export function teacherAudienceClause(user: any): { $or: any[] } {
     $or: [
       // `$in: []` matches nothing, and keeps `$or` non-empty for a user with neither.
       { teacherId: { $in: ids } },
+      { 'coTeachers.teacherId': { $in: ids } },
       ...(nameRegex
         ? [
             // Some older schedules store the teacher's name in teacherId.
@@ -55,6 +57,14 @@ export function teacherAudienceClause(user: any): { $or: any[] } {
             {
               teacherId: { $in: [null, ''] },
               teacherName: { $regex: nameRegex },
+            },
+            {
+              coTeachers: {
+                $elemMatch: {
+                  teacherId: { $in: [null, ''] },
+                  teacherName: { $regex: nameRegex },
+                },
+              },
             },
           ]
         : []),

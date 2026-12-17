@@ -1,6 +1,17 @@
 import mongoose, { Document, Schema } from 'mongoose';
 import { dateKeyToUtcMidnight, isDateKey, parseDateInput } from '../utils/istDate';
 
+/** How a class got into the timetable. Absent on rows saved before this was recorded. */
+export const SCHEDULE_SOURCES = ['manual', 'photo', 'excel'] as const;
+export type ScheduleSource = (typeof SCHEDULE_SOURCES)[number];
+
+/** A second (third, …) teacher in the same class: "Kamal sir/ Soniya ma'am". */
+export interface ICoTeacher {
+  /** Absent when the person is only known by the name on the sheet. */
+  teacherId?: string;
+  teacherName?: string;
+}
+
 export interface ISchedule extends Document {
   title?: string;
   description?: string;
@@ -40,13 +51,22 @@ export interface ISchedule extends Document {
   effectiveTo?: Date;
   // Class details
   subject: string;
+  /** The organization's Subject this is, when known. `subject` stays the text people read. */
+  subjectId?: mongoose.Types.ObjectId;
   classLevel: string;
   batch?: string;
   batches?: string[];
-  roomNumber: number; // a room's permanent number — see core/config/scheduleRooms.ts
+  /** A room's permanent number (core/config/scheduleRooms.ts). Absent or null: no room given. */
+  roomNumber?: number | null;
   // Instructor (String to support both Firebase IDs and MongoDB ObjectIds)
   teacherId?: string;
   teacherName?: string; // Denormalized for quick display
+  coTeachers?: ICoTeacher[];
+  /** Free text for this class: "Extra Class", "Vedant and Aranav B". */
+  notes?: string;
+  source?: ScheduleSource;
+  /** Where in an imported sheet this came from: "sheet 2!E7". */
+  sourceCell?: string;
   // For custom single-student sessions (String IDs for Firebase compatibility)
   students?: string[];
   // Metadata
@@ -75,15 +95,27 @@ const scheduleSchema = new Schema<ISchedule>({
   effectiveFrom: { type: Date },
   effectiveTo: { type: Date },
   subject: { type: String, required: true },
+    subjectId: { type: Schema.Types.ObjectId, ref: 'Subject' },
   classLevel: { type: String, required: true, index: true },
   batch: { type: String, default: '', index: true },
   batches: [{ type: String, index: true }],
   // No `max`: rooms are the institute's own list (12, 13, … once added on the
   // Schedule page). Whether a number is a real, switched-on room is checked by
   // the routes against that list, which a schema constant cannot know.
-  roomNumber: { type: Number, min: 1, required: true },
+    // Not required: many classes on the daily sheet have no room.
+    roomNumber: { type: Number, min: 1 },
   teacherId: { type: String }, // String for Firebase ID compatibility
   teacherName: { type: String },
+    coTeachers: [
+      {
+        _id: false,
+        teacherId: { type: String },
+        teacherName: { type: String, trim: true },
+      },
+    ],
+    notes: { type: String, trim: true, maxlength: 500 },
+    source: { type: String, enum: SCHEDULE_SOURCES },
+    sourceCell: { type: String, trim: true, maxlength: 80 },
   students: [{ type: String }], // String array for Firebase ID compatibility
   createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   isActive: { type: Boolean, default: true }
@@ -136,6 +168,7 @@ scheduleSchema.index({ orgId: 1, dateKey: 1, isActive: 1 } as never);
 scheduleSchema.index({ classLevel: 1, batch: 1, dayOfWeek: 1 });
 scheduleSchema.index({ classLevel: 1, batches: 1, dayOfWeek: 1 });
 scheduleSchema.index({ teacherId: 1, dayOfWeek: 1 });
+scheduleSchema.index({ 'coTeachers.teacherId': 1, dayOfWeek: 1 });
 scheduleSchema.index({ roomNumber: 1, dayOfWeek: 1, startTimeSlot: 1 });
 scheduleSchema.index({ date: 1, classLevel: 1, batch: 1 });
 scheduleSchema.index({ date: 1, classLevel: 1, batches: 1 });

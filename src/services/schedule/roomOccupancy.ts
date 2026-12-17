@@ -110,7 +110,14 @@ export function assembleRoomOccupancy(input: {
     const window = windowOf(doc);
     if (!window) continue;
     const room = Number(doc?.roomNumber);
-    const teacher = clean(doc?.teacherName);
+    // Everyone teaching it: "Kamal Patel, Soniya Arora".
+    const teacher = [
+      doc,
+      ...(Array.isArray(doc?.coTeachers) ? doc.coTeachers : []),
+    ]
+      .map((t) => clean(t?.teacherName))
+      .filter((name) => !PLACEHOLDER_NAMES.has(name.toLowerCase()))
+      .join(', ');
     raw.push({
       ids: [String(doc?._id ?? '')].filter(Boolean),
       roomNumber: Number.isInteger(room) && room >= 1 ? room : null,
@@ -120,7 +127,7 @@ export function assembleRoomOccupancy(input: {
       kind: type === 'exam' || type === 'event' ? type : 'class',
       classLevel: clean(String(doc?.classLevel ?? '')),
       batches: batchesOf(doc),
-      teacherName: PLACEHOLDER_NAMES.has(teacher.toLowerCase()) ? 'TBA' : teacher,
+      teacherName: teacher || 'TBA',
       scheduleType: doc?.scheduleType === 'custom' ? 'custom' : 'regular',
       clash: false,
     });
@@ -192,7 +199,7 @@ export async function loadRoomOccupancy(day: { dateKey: string; start: Date; end
   const { dateKey, start, end } = day;
   const dayOfWeek = weekdayOf(dateKey);
   const fields =
-    'title type subject classLevel batch batches roomNumber startTimeSlot endTimeSlot teacherName scheduleType effectiveFrom effectiveTo';
+    'title type subject classLevel batch batches roomNumber startTimeSlot endTimeSlot teacherName coTeachers scheduleType effectiveFrom effectiveTo';
 
   // 'live' mode, as in the staffroom: an explicit validity window is honoured;
   // createdAt is never used as a start (re-uploading a timetable must not
