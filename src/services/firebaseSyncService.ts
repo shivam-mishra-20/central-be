@@ -5,6 +5,7 @@
 
 import User from '../models/User';
 import Batch from '../models/Batch';
+import { mergedAwayBatch } from './batchMergePlan';
 import { instituteStudentFilter } from '../utils/instituteAudience';
 import { initFirebaseAdmin } from './firebaseService';
 
@@ -383,6 +384,11 @@ export async function syncFirebaseBatchesToMongoDB(): Promise<SyncResult> {
         
         if (existing) {
           result.skipped++;
+        } else if (mergedAwayBatch(batchName)) {
+          // Firestore students may still say "Advanced" or "Basic"; making the
+          // batch again would undo scripts/merge-advanced-basic-batches.ts.
+          result.skipped++;
+          console.log(`Not creating batch ${batchName}: use ${mergedAwayBatch(batchName)}`);
         } else {
           // Create new batch with all class levels by default
           await Batch.create({

@@ -14,8 +14,10 @@
  *     without one fail before touching any data;
  *   - C works with no batches until it creates one.
  *
- * Existing system (`--existing`): Abhigyan's historical Advanced+Basic merge
- * still happens there, exactly as before.
+ * Existing system (`--existing`): reading batches writes nothing there either.
+ * (Abhigyan's historical Advanced+Basic merge used to run on every read; since
+ * schedule-import phase 2 it is scripts/merge-advanced-basic-batches.ts, tested
+ * by batch-merge-script.test.ts.)
  *
  * Loopback MongoDB only — it writes fixtures:
  *   SCRATCH_DB_NAME=iso_platform_scratch_batches SCRATCH_ALLOW_NEW_DB=true \
@@ -730,7 +732,7 @@ async function existingRun() {
     console.log(
       `\nBATCH OWNERSHIP — existing system (Abhigyan) (db: ${app.dbName})`,
     );
-    c.section("Abhigyan's historical merge is unchanged on /api/*");
+    c.section('reading batches writes nothing on /api/* either');
     // The existing database has no organizations: rows carry no orgId.
     await col('batches').deleteMany({
       name: { $in: ['Advanced', 'Basic', 'Advanced/Basic', 'Morning'] },
@@ -792,37 +794,30 @@ async function existingRun() {
       brief(r),
     );
     c.check(
-      'Advanced + Basic were merged into "Advanced/Basic" (classes 11 and 12)',
-      JSON.stringify(byClass['11']) === JSON.stringify(['Advanced/Basic']) &&
-        (byClass['12'] ?? []).includes('Advanced/Basic'),
+      'Advanced (11) and Basic (12) are offered separately, as stored',
+      JSON.stringify(byClass['11']) === JSON.stringify(['Advanced']) &&
+        JSON.stringify(byClass['12']) === JSON.stringify(['Basic', 'Morning']),
       JSON.stringify(byClass),
     );
-    const merged = await col('batches').findOne({ name: 'Advanced/Basic' });
     c.check(
-      'the merged batch carries both classes and the default flag, as before',
-      JSON.stringify(merged?.classLevels) === JSON.stringify(['11', '12']) &&
-        merged?.isDefault === true,
-      JSON.stringify(merged),
+      'no "Advanced/Basic" batch was created; Advanced, Basic and Morning remain',
+      (await col('batches').countDocuments({ name: 'Advanced/Basic' })) === 0 &&
+        (await col('batches').countDocuments({
+          name: { $in: ['Advanced', 'Basic', 'Morning'] },
+        })) === 3,
     );
     c.check(
-      '"Advanced" and "Basic" were removed, "Morning" untouched',
-      (await col('batches').countDocuments({
-        name: { $in: ['Advanced', 'Basic'] },
-      })) === 0 &&
-        (await col('batches').countDocuments({ name: 'Morning' })) === 1,
-    );
-    c.check(
-      'students and schedules moved onto "Advanced/Basic"',
+      'the student and the class keep their batches',
       (await col('users').findOne({ email: `${RUN}-s@example.test` }))
-        ?.batch === 'Advanced/Basic' &&
+        ?.batch === 'Basic' &&
         (await col('schedules').findOne({ title: `${RUN}-sched` }))?.batch ===
-          'Advanced/Basic',
+          'Advanced',
     );
 
     await col('users').deleteMany({ email: { $regex: `^${RUN}` } });
     await col('schedules').deleteMany({ title: { $regex: `^${RUN}` } });
     await col('batches').deleteMany({
-      name: { $in: ['Advanced/Basic', 'Morning'] },
+      name: { $in: ['Advanced', 'Basic', 'Advanced/Basic', 'Morning'] },
     });
   } finally {
     await app.close();

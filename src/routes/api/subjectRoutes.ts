@@ -10,7 +10,14 @@
 import { Router, Request, Response } from 'express';
 import { authMiddleware } from '../../middlewares/authMiddleware';
 import { requireStaffAnyPermission } from '../../middlewares/requirePermission';
-import { createSubject, listSubjects, SubjectConflictError, SubjectValidationError } from '../../services/subjectService';
+import {
+  createSubject,
+  listSubjects,
+  setSubjectAliases,
+  SubjectConflictError,
+  SubjectValidationError,
+} from '../../services/subjectService';
+import { AliasError } from '../../utils/labels';
 
 const router = Router();
 
@@ -59,5 +66,34 @@ router.post('/', ...writeGuards, async (req: Request, res: Response) => {
     res.status(500).json({ success: false, message: 'Failed to create subject.' });
   }
 });
+
+/**
+ * @route   PUT /api/subjects/:id/aliases
+ * @desc    Replace the short names the timetable uses for a subject ("Bio").
+ * @access  Private (anyone who manages subjects)
+ */
+router.put(
+  '/:id/aliases',
+  authMiddleware,
+  requireStaffAnyPermission('subjects.manage'),
+  async (req: Request, res: Response) => {
+    try {
+      res.json({
+        success: true,
+        subject: await setSubjectAliases(req.params.id, req.body?.aliases),
+      });
+    } catch (error) {
+      if (error instanceof AliasError) {
+        return res
+          .status(error.status)
+          .json({ success: false, message: error.message });
+      }
+      console.error('[subjects] saving short names failed:', error);
+      res
+        .status(500)
+        .json({ success: false, message: 'Failed to save the short names.' });
+    }
+  },
+);
 
 export default router;

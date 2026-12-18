@@ -1,7 +1,7 @@
 /**
  * Timetable photo → reviewable schedule entries. Nothing is written to the
- * schedule here; the admin reviews the entries and saves them through
- * POST /api/schedule/bulk.
+ * schedule here; the review screen saves them as the date's draft, and the
+ * admin publishes that (routes/api/scheduleDayRoutes.ts).
  *
  * Moved out of routes/api/scheduleRoutes.ts (2026-11-03) UNCHANGED, so the two
  * ways in run exactly the same code:
@@ -15,16 +15,16 @@
  * always answered with.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import User from '../../models/User';
 import { normalizeClassValue } from '../../config/studentBatchConfig';
-import { getStudentBatchConfigFromDatabase } from '../batchConfigService';
+import { getBatchMatchData } from '../batchConfigService';
+import { listSubjects } from '../subjectService';
 import { ai, safeParse, pickModel, AiError } from '../../ai';
 import { currentOrgId } from '../../core/tenancy/context';
-import { bookableRoomNumbers, getScheduleRooms } from '../../core/config/scheduleRooms';
+import { getScheduleRooms } from '../../core/config/scheduleRooms';
 import { putTenantFile } from '../../core/storage/storageService';
+import { todayKey } from '../../utils/istDate';
 import {
   normalizeForMatch,
-  matchTeacherName,
   splitCellText,
   parseTimeRangeLabel,
   parseRowLabel,
@@ -32,6 +32,8 @@ import {
 } from '../scheduleImageParsers';
 import { prepareScheduleImageForVision, visionImageDiagnostics } from './scheduleImagePrep';
 import { batchResolved, resolveBatchForClass, type BatchRules } from './scheduleBatchResolver';
+import { isTestText, matchSubjectText, matchTeacherText } from './sheetLabels';
+import { loadTimetableTeachers } from './teacherProfiles';
 import {
   SCHEDULE_SCHEMA_EXAMPLE,
   detectTemplateEcho,
@@ -69,7 +71,8 @@ export interface ScheduleExtractionInput {
 
 /** Trust the extracted date only if it parses and lands near the admin's hint date. */
 function resolveScheduleDate(extractedIso: unknown, hintIso: string): { date: string; needsReview: boolean } {
-  const hint = /^\d{4}-\d{2}-\d{2}$/.test(hintIso) ? hintIso : new Date().toISOString().split('T')[0];
+  // Today in IST when no hint is given (the UTC date is yesterday before 05:30 IST).
+  const hint = /^\d{4}-\d{2}-\d{2}$/.test(hintIso) ? hintIso : todayKey();
   if (typeof extractedIso !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(extractedIso)) {
     return { date: hint, needsReview: true };
   }
@@ -313,7 +316,7 @@ export async function extractScheduleFromImage(input: ScheduleExtractionInput) {
 
   const dateHint = typeof input.dateHint === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.dateHint)
     ? input.dateHint
-    : new Date().toISOString().split('T')[0];
+    : todayKey(); // IST, not the UTC date
 
   // ── What the model is actually given, measured ───────────────────────
   // The FULL frame, resized only. No crop, no tiling, no region split — a
@@ -366,26 +369,25 @@ export async function extractScheduleFromImage(input: ScheduleExtractionInput) {
   // forms and the schedule pickers use. The image never contributes a batch
   // name; at most it contributes a hint that has to match one of these.
   //
-  // Loaded only WITH an organization context, for two reasons. Reading it
-  // unscoped would offer another institute's batches; and
-  // `getStudentBatchConfigFromDatabase` begins with
-  // `mergeAdvancedBasicBatchValues()`, which WRITES — an unscoped run of
-  // that merges and deletes batches across organizations, which is the
-  // destructive case batchConfigService's own header describes.
+  // Loaded only WITH an organization context: reading it unscoped would
+  // offer another institute's batches. (It also used to begin with the
+  // Advanced + Basic merge, which wrote; since schedule-import phase 2 it
+  // only reads.)
   //
   // Without it, extraction still runs: class, times, teacher, room and raw
   // text all come from the image. Only the batch is left for later.
-  const [batchConfig, teacherDocs, roomList] = await Promise.all([
-    orgId ? getStudentBatchConfigFromDatabase() : Promise.resolve(null),
-    User.find({ role: 'teacher' }).select('_id name').lean(),
+  const [batchConfig, teacherList, roomList, { subjects: subjectList }] =
+    await Promise.all([
+      orgId ? getBatchMatchData() : Promise.resolve(null),
+      loadTimetableTeachers(),
     getScheduleRooms(),
+      listSubjects(),
   ]);
-  // The institute's switched-on rooms, so "Harsh sir 12" reads as room 12
-  // once room 12 exists — and a number that is no room stays in the name.
-  const bookableRooms = bookableRoomNumbers(roomList.rooms);
-  const isBookableRoom = (n: number) => bookableRooms.has(n);
+  // The institute's switched-on rooms by name, short name and number, so
+  // "Harsh sir 12" reads as room 12 once room 12 exists, "P2" only as a room
+  // called P2 — and a number that is no room stays in the name.
+  const rooms = roomList.rooms.filter((room) => room.active);
   const batchRules: BatchRules | null = batchConfig ? batchConfig.batchRules : null;
-  const teacherList = teacherDocs.map((t: any) => ({ id: String(t._id), name: String(t.name || '') }));
 
   // batchConfig/teacherList are NOT sent to the model — they're used below,
   // after extraction, for deterministic backend matching.
@@ -480,17 +482,46 @@ export async function extractScheduleFromImage(input: ScheduleExtractionInput) {
     const batchResolution = resolveBatchForClass({
       classLevel,
       hint: batchHint,
+      label: opts.rowLabel,
       batchRules,
+      batchAliases: batchConfig?.batchAliases,
     });
     if (!batchResolved(batchResolution.status)) uncertainFields.add('batch');
 
-    const split = splitCellText(opts.rawText, isBookableRoom);
+    const split = splitCellText(opts.rawText, rooms);
     const teacherRaw = split.teacherName.replace(/[\s,\-–—]*\d{1,2}\s*$/, '').trim();
     const roomNumber = split.roomNumber;
-    const note = split.note;
 
-    const { id: teacherId, name: teacherName, ambiguous: teacherAmbiguous } = matchTeacherName(teacherRaw, teacherList);
-    if (!teacherRaw || !teacherId || teacherAmbiguous) uncertainFields.add('teacherName');
+    // Who and what the cell names. "Kamal sir/ Soniya ma'am" is two teachers;
+    // "Bio test" and "Science Prac./ Archit sir" also say what is being done.
+    // Text nobody answers to is kept as printed and flagged, never guessed.
+    const people = matchTeacherText(teacherRaw, teacherList);
+    const activity = people.unresolved.find(
+      (part) =>
+        !part.honorific &&
+        (isTestText(part.text) || matchSubjectText(part.text, subjectList)),
+    );
+    const activitySubject = activity
+      ? matchSubjectText(activity.text, subjectList)
+      : null;
+    const unknownPeople = people.unresolved.filter((part) => part !== activity);
+    const teaching = [
+      ...people.teachers.map((teacher) => ({
+        teacherId: teacher.id,
+        teacherName: teacher.name,
+      })),
+      ...unknownPeople.map((part) => ({
+        teacherId: '',
+        teacherName: part.text,
+      })),
+    ];
+    const { teacherId, teacherName } = teaching[0] ?? {
+      teacherId: '',
+      teacherName: '',
+    };
+    const coTeachers = teaching.slice(1);
+    if (!people.teachers.length || unknownPeople.length)
+      uncertainFields.add('teacherName');
     if (roomNumber === null) uncertainFields.add('roomNumber');
 
     const startTimeSlot = opts.columnParsed?.startTimeSlot || '';
@@ -505,9 +536,11 @@ export async function extractScheduleFromImage(input: ScheduleExtractionInput) {
       uncertainFields.add('endTimeSlot');
     }
 
-    const subject = `Class ${classLevel || opts.classLevelRaw || '?'}${
-      batchResolution.batch ? ' · ' + batchResolution.batch : ''
-    }`.trim();
+    const subject =
+      activity?.text ||
+      `Class ${classLevel || opts.classLevelRaw || '?'}${
+        batchResolution.batch ? ' · ' + batchResolution.batch : ''
+      }`.trim();
 
     return {
       tempId: `extract-${idx}-${Date.now()}`,
@@ -529,10 +562,20 @@ export async function extractScheduleFromImage(input: ScheduleExtractionInput) {
       startTimeSlot,
       endTimeSlot,
       roomNumber,
-      teacherId: teacherId || '',
-      teacherName: teacherName || teacherRaw,
-      note,
+      // The room as printed, when it is none of the institute's rooms ("P2").
+      ...(split.roomText ? { roomText: split.roomText } : {}),
+      teacherId,
+      teacherName,
+      coTeachers,
+      note: split.note,
+      type: (activity && isTestText(activity.text) ? 'exam' : 'class') as
+        | 'class'
+        | 'exam',
       subject,
+      // Absent for a subject on the built-in list, which has no row to refer to.
+      ...(activitySubject && /^[0-9a-f]{24}$/i.test(activitySubject.id)
+        ? { subjectId: activitySubject.id }
+        : {}),
       confidence: (uncertainFields.size > 0 ? 'low' : 'high') as 'high' | 'low',
       needsReview: uncertainFields.size > 0,
       uncertainFields: Array.from(uncertainFields),

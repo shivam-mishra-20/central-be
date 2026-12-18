@@ -101,10 +101,8 @@ export async function createOptimalIndexes() {
       batch: 1,
       dayOfWeek: 1 
     });
-    await Schedule.collection.createIndex({ 
-      instructor: 1, 
-      dayOfWeek: 1 
-    });
+    // (An index on `instructor` + dayOfWeek was created here; Schedule has no
+    // `instructor` field — teachers are `teacherId` — so it indexed nothing.)
     console.log('✅ Schedule indexes created');
 
     // Material indexes

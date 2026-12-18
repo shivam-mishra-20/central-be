@@ -16,7 +16,8 @@
  * database by `tenant-admin-isolation.e2e.test.ts`.
  *
  * A route whose guard can no longer be found also fails: silently dropping a
- * guard is the worst possible outcome of a conversion like this one.
+ * guard is the worst possible outcome of a conversion like this one. A route
+ * taken out on purpose is named in REMOVED, and must stay out.
  *
  *   npx ts-node --transpile-only scripts/safety/permission-equivalence.test.ts
  */
@@ -39,6 +40,12 @@ type Guard =
 const ROUTES_DIR = path.resolve(__dirname, '../../src/routes/api');
 const BASELINE = path.resolve(__dirname, '../../docs/baselines/route-guards-legacy-2026-09-24.json');
 const LEGACY_ROLES = ['admin', 'teacher', 'student'];
+
+/** Routes of the baseline that no longer exist, and what took their place. */
+const REMOVED: Record<string, string> = {
+  'POST scheduleRoutes /bulk': 'POST scheduleDayRoutes /:dateKey/publish',
+  'POST scheduleRoutes /bulk/validate': 'PUT scheduleDayRoutes /:dateKey/draft',
+};
 
 let checks = 0;
 let failures = 0;
@@ -131,6 +138,15 @@ function main() {
     if (!sources.has(file)) sources.set(file, fs.readFileSync(file, 'utf-8'));
     const guards = routeGuards(sources.get(file)!, route.method, route.path);
     const label = `${route.method} ${route.file.replace('.ts', '')} ${route.path}`;
+    if (REMOVED[label]) {
+      check(`${label} stays removed`, !guards, 'it is back: take it out of REMOVED');
+      const [method, file, ...rest] = REMOVED[label].split(' ');
+      const successor = routeGuards(fs.readFileSync(path.join(ROUTES_DIR, `${file}.ts`), 'utf-8'), method, rest.join(' ')) ?? [];
+      const was = LEGACY_ROLES.filter((r) => route.roles.includes(r));
+      const now = LEGACY_ROLES.filter((r) => successor.length > 0 && admits(r, successor));
+      check(`${label}, now ${REMOVED[label]}`, JSON.stringify(was) === JSON.stringify(now), `legacy roles admitted: before [${was}] now [${now}]`);
+      continue;
+    }
     if (!guards) {
       check(label, false, 'route no longer found');
       continue;

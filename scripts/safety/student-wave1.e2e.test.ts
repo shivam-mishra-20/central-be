@@ -342,8 +342,13 @@ async function main() {
     const fields = BATCH_NAME_FIELDS.map((f: { model: any; path: string; holds: string }, i: number) => ({ ...f, tag: `field-${i}` }));
     for (const { model: m, path: field, holds, tag } of fields) {
       const [top, leaf] = field.split('.');
-      const value = holds === 'one' ? 'Zed' : holds === 'list' ? ['Zed', 'Zed 2', 'zed'] : [{ [leaf]: 'Zed' }, { [leaf]: 'zed' }];
-      const body = holds !== 'entries' && leaf ? { [top]: { [leaf]: value } } : { [top]: value };
+      const names = ['Zed', 'Zed 2', 'zed'];
+      const value =
+        holds === 'one' ? 'Zed'
+        : holds === 'list' ? names
+        : holds === 'entries' ? [{ [leaf]: 'Zed' }, { [leaf]: 'zed' }]
+        : [{ [leaf]: ['Zed 2'] }, { [leaf]: names }];
+      const body = !holds.startsWith('entr') && leaf ? { [top]: { [leaf]: value } } : { [top]: value };
       for (const org of [A.org, B.org]) await m.collection.insertOne({ ...body, orgId: org, tag, email: `${tag}-${org}@wave1.test`, teacherId: `${tag}-${org}` });
     }
     is(`a rename across all ${fields.length} fields`, await rename('Zeta', A.admin, whole.json?._id), 200);

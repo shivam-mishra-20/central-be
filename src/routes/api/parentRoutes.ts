@@ -24,8 +24,10 @@ import {
   wardAttendance,
   wardProgress,
   wardResults,
+  wardSchedule,
   wardsOf,
 } from '../../core/guardians/guardians';
+import { parseDateInput, todayKey } from '../../utils/istDate';
 import { logAudit } from '../../utils/logger';
 
 const router = Router();
@@ -139,6 +141,27 @@ router.get(
         return res.status(err.httpStatus).json({ message: err.message, code: err.code });
       }
       return res.status(500).json({ message: 'Could not load attendance.' });
+    }
+  },
+);
+
+/** A verified ward's classes on `?date=YYYY-MM-DD` (today in IST without it): `{ day, classes }`. */
+router.get(
+  '/wards/:studentId/schedule',
+  authMiddleware,
+  requireRole('parent'),
+  async (req: Request, res: Response) => {
+    const who = sessionOf(req);
+    if (!who) return res.status(403).json({ message: 'This account is not attached to an institute.' });
+    const dateKey = req.query.date ? parseDateInput(req.query.date) : todayKey();
+    if (!dateKey) return res.status(400).json({ message: 'date must be YYYY-MM-DD' });
+    try {
+      return res.json(await wardSchedule(who.orgId, who.id, req.params.studentId, dateKey));
+    } catch (err) {
+      if (err instanceof GuardianLinkError) {
+        return res.status(err.httpStatus).json({ message: err.message, code: err.code });
+      }
+      return res.status(500).json({ message: 'Could not load the timetable.' });
     }
   },
 );

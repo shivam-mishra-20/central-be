@@ -32,6 +32,7 @@
 
 import { currentOrgId, tenantScope } from '../tenancy';
 import { getOrgConfiguration } from './orgConfig';
+import { ALIAS_MAX, aliasList, normalizeLabel } from '../../utils/labels';
 
 export const SCHEDULE_ROOMS_KEY = 'SCHEDULE_ROOMS';
 export const ROOM_NAME_MAX = 40;
@@ -46,6 +47,8 @@ export interface ScheduleRoom {
   capacity: number;
   /** Switched-off rooms keep their label but cannot be booked. */
   active: boolean;
+  /** Other names the timetable uses ("staff room p"), as `normalizeLabel` writes them. Absent when none. */
+  aliases?: string[];
 }
 
 export interface ScheduleRoomList {
@@ -70,6 +73,9 @@ function cleanCapacity(value: unknown): number {
   if (!Number.isFinite(n) || n < 0) return 0;
   return Math.min(n, ROOM_CAPACITY_MAX);
 }
+
+const withRoomAliases = (aliases: string[]): { aliases?: string[] } =>
+  aliases.length ? { aliases } : {};
 
 function isRoomNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1;
@@ -104,6 +110,7 @@ export function parseStoredRoomList(value: unknown): ScheduleRoomList | null {
       name,
       capacity: cleanCapacity(entry.capacity),
       active: entry.active !== false,
+      ...withRoomAliases(aliasList(entry.aliases)),
     });
   }
   if (!rooms.length) return null;
@@ -171,7 +178,40 @@ export function planRoomListSave(current: ScheduleRoomList, input: unknown): Roo
       name,
       capacity: cleanCapacity(entry?.capacity ?? known.get(number)?.capacity),
       active: entry?.active !== false,
+      // A screen that does not know about short names sends none: keep them.
+      ...withRoomAliases(
+        entry?.aliases === undefined
+          ? (known.get(number)?.aliases ?? [])
+          : aliasList(entry.aliases).filter(
+              (alias) => alias !== normalizeLabel(name),
+            ),
+      ),
     });
+  }
+
+  // A short name means one room, whatever else that room is called.
+  for (const room of rooms) {
+    for (const alias of room.aliases ?? []) {
+      if (alias.length > ALIAS_MAX) {
+        return {
+          ok: false,
+          error: `Keep short names to ${ALIAS_MAX} characters ("${alias.slice(0, 20)}…").`,
+        };
+      }
+      const owner = rooms.find(
+        (other) =>
+          other !== room &&
+          (String(other.number) === alias ||
+            normalizeLabel(other.name) === alias ||
+            other.aliases?.includes(alias)),
+      );
+      if (owner) {
+        return {
+          ok: false,
+          error: `"${alias}" is a short name of "${room.name}" but already means "${owner.name}".`,
+        };
+      }
+    }
   }
 
   if (!rooms.some((room) => room.active)) return { ok: false, error: 'Keep at least one room switched on.' };
@@ -180,8 +220,10 @@ export function planRoomListSave(current: ScheduleRoomList, input: unknown): Roo
   return { ok: true, rooms, nextNumber, added, removed };
 }
 
-/** A room's display name. Falls back to "Room N" for a number with no room. */
+/** A room's display name. "Room N" for a number with no room, "No room" for a class without one. */
 export function roomLabel(rooms: ScheduleRoom[], number: unknown): string {
+  if (number === null || number === undefined || number === '')
+    return 'No room';
   const n = Number(number);
   if (!Number.isFinite(n)) return 'Room —';
   return rooms.find((room) => room.number === n)?.name ?? `Room ${n}`;

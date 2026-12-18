@@ -30,6 +30,8 @@
 
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { messagesFor } from '../../src/services/schedule/dayMessages';
+import { dayRowOf } from '../../src/services/schedule/dayRows';
 
 import {
   batchResolved,
@@ -272,11 +274,16 @@ function main() {
 
   // The extraction pipeline moved, unchanged, from the route into
   // services/schedule/scheduleExtractionService.ts (2026-11-03) so the
-  // synchronous route and the background job run the same code: both files
-  // together are "the route" these checks read.
-  const routeSrc =
-    readFileSync(join(process.cwd(), 'src', 'routes', 'api', 'scheduleRoutes.ts'), 'utf8') +
-    readFileSync(join(process.cwd(), 'src', 'services', 'schedule', 'scheduleExtractionService.ts'), 'utf8');
+  // synchronous route and the background job run the same code; checking and
+  // saving an import moved to services/schedule/dayChecks.ts (schedule-import
+  // phase 5). Together they are "the route" these checks read.
+  const routeSrc = [
+    'src/routes/api/scheduleRoutes.ts',
+    'src/services/schedule/scheduleExtractionService.ts',
+    'src/services/schedule/dayChecks.ts',
+  ]
+    .map((file) => readFileSync(join(process.cwd(), file), 'utf8'))
+    .join('\n');
   check(
     'the extractor no longer falls back to the image text',
     !routeSrc.includes('batch: matchedBatch || batchRaw'),
@@ -298,7 +305,7 @@ function main() {
   // typed one. The claim being pinned is narrower and is the one that matters
   // — uploading a photograph creates none.
   const extractStart = routeSrc.indexOf("'/extract-image',");
-  const extractEnd = routeSrc.indexOf("router.post('/bulk/validate'");
+  const extractEnd = routeSrc.indexOf('// SCHEDULE EXCEL IMPORT');
   const extractBlock = routeSrc.slice(extractStart, extractEnd);
   check(
     'the extraction handler was located',
@@ -432,20 +439,29 @@ function main() {
 
   check(
     'the writer stores every selected batch',
-    routeSrc.includes('batches: entryBatches(entry),'),
+    /const batches = Array\.from\(\s*new Set\(\s*entryBatches\(entry\)/.test(
+      routeSrc,
+    ),
   );
   check(
     'and keeps `batch` as the first, for the queries that read the single field',
-    routeSrc.includes("batch: entryBatches(entry)[0] || '',"),
+    routeSrc.includes("batch: batches[0] ?? '',"),
   );
-  check(
+  eq(
     'notifications reach every batch on the session, not just the first',
-    routeSrc.includes('const docBatches = getScheduleBatches(doc);'),
+    messagesFor({
+      dateKey: '2026-12-16',
+      before: [],
+      after: [dayRowOf({ classLevel: '11', batches: ['A', 'B'] })],
+      people: new Map(),
+      roomName: () => '',
+    }).batches.map((message) => message.batch),
+    ['A', 'B'],
   );
   check(
     'the conflict validator still receives the list',
     routeSrc.includes(
-      'batches: Array.isArray(entry?.batches) ? entry.batches : undefined,',
+      'batches: Array.isArray(entry.batches) ? entry.batches : undefined,',
     ),
   );
   check(
@@ -489,22 +505,33 @@ function main() {
 
   check(
     'it is scoped to the organization',
-    clearBlock.includes('...tenantScope(),'),
+    clearBlock.includes('...tenantScope(), scheduleType:'),
   );
   // Admin authority as a permission, so a narrowed custom role cannot clear a
-  // day by virtue of its role string.
-  check('admin only', clearBlock.includes("staffHolds(req, 'schedule.manage', 'classes.manage')"));
-  check('the date must be a real date', clearBlock.includes('$/.test(date)'));
-
-  // Retire rather than erase, so a day that genuinely ran stays in history —
-  // and a deactivated row blocks nothing, so the date is free to re-import.
+  // day by virtue of its role string. Since schedule-import phase 2 it is the
+  // route's middleware (the same gate as create, edit and delete); the
+  // behaviour is driven over HTTP by schedule-permissions.test.ts.
   check(
-    'it deactivates by default',
-    clearBlock.includes('updateMany(scope, { $set: { isActive: false } })'),
+    'admin only',
+    clearBlock.startsWith(
+      "router.delete('/date/:date', authMiddleware, requireTimetableEditor,",
+    ) &&
+      routeSrc.includes(
+        "const requireTimetableEditor = requireStaffPermission('schedule.manage', 'classes.manage');",
+      ),
+  );
+  // isDateKey: exactly YYYY-MM-DD AND a real calendar day (2026-02-30 is refused).
+  check('the date must be a real date', clearBlock.includes('isDateKey(date)'));
+
+  // Retire rather than erase, so a day that genuinely ran stays in history.
+  // What `clearDay` does is driven over HTTP by schedule-days.test.ts.
+  check(
+    'it publishes the day without classes',
+    clearBlock.includes('await clearDay(date, user.id)'),
   );
   check(
     'with a hard-delete escape hatch',
-    clearBlock.includes('deleteMany(scope)'),
+    /if \(hard\) \{[\s\S]*Schedule\.deleteMany\(/.test(clearBlock),
   );
   check('and reports how many it cleared', clearBlock.includes('cleared'));
 
@@ -556,9 +583,7 @@ function main() {
   );
   check(
     'the route only loads batch data when an organization is present',
-    routeSrc.includes(
-      'orgId ? getStudentBatchConfigFromDatabase() : Promise.resolve(null)',
-    ),
+    routeSrc.includes('orgId ? getBatchMatchData() : Promise.resolve(null)'),
   );
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -591,8 +616,8 @@ function main() {
       !b.availableBatches.some((x) => orgA['11'].includes(x)),
   );
   check(
-    'the batch gate is only applied inside an organization context',
-    routeSrc.includes('if (currentOrgId()) {'),
+    'the batch gate is applied inside an organization context, and always to the Excel sheet',
+    routeSrc.includes('if (currentOrgId() || fromSheet) {'),
   );
 
   // Existing behaviour: the subject line still reads the same when a batch IS

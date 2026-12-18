@@ -44,6 +44,8 @@ export interface ResolvedRoom {
 export interface ResolvedBatch {
   name: string;
   classLevels: string[];
+  /** Short names the timetable uses for it. */
+  aliases?: string[];
 }
 
 export interface OrgConfiguration {
@@ -127,7 +129,10 @@ async function readBatches(explicitOrgId?: string | null): Promise<ResolvedBatch
   const Batch = require('../../models/Batch').default;
 
   const query = () =>
-    Batch.find(batchReadScope(explicitOrgId)).select('name classLevels').sort({ name: 1 }).lean();
+    Batch.find(batchReadScope(explicitOrgId))
+      .select('name classLevels aliases')
+      .sort({ name: 1 })
+      .lean();
   // An explicit organization is its own scope — the filter names exactly one.
   // The console asks with no tenant context at all (platform staff belong to
   // no organization), which enforce would otherwise refuse outright. Every
@@ -138,6 +143,7 @@ async function readBatches(explicitOrgId?: string | null): Promise<ResolvedBatch
   return (rows as ResolvedBatch[]).map((b) => ({
     name: b.name,
     classLevels: b.classLevels ?? [],
+    ...(b.aliases?.length ? { aliases: b.aliases } : {}),
   }));
 }
 

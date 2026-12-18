@@ -24,9 +24,9 @@
  * The organization's class -> batch map (`getStudentBatchConfigFromDatabase`,
  * already the authority everywhere else) is the only source of batch names.
  * The image contributes a HINT and nothing more. A hint is accepted only when
- * the application's own matcher — `matchBatchName`, exact or case-insensitive,
- * the same function the student forms use — identifies exactly one existing
- * batch. Anything looser is a guess, and a guess here silently puts a class in
+ * the application's own matcher — `matchBatchName`, the batch's name or a short
+ * name an admin saved for it, the same function the student forms use —
+ * identifies exactly one existing batch. Anything looser is a guess, and a guess here silently puts a class in
  * front of the wrong students.
  *
  * When it cannot be decided, it is not decided: the entry keeps its schedule
@@ -34,7 +34,7 @@
  * the admin to choose from. Nothing is written until that choice is explicit.
  */
 
-import { matchBatchName } from '../batchConfigService';
+import { matchBatchName, withAliases } from '../batchConfigService';
 
 export type BatchResolutionStatus =
   /** The class has exactly one existing batch, so there is nothing to decide. */
@@ -117,10 +117,17 @@ export interface ResolveBatchInput {
   /** The leftover row text after the class, e.g. "jee even". May be ''. */
   hint: string;
   /**
+   * The whole row label as printed, e.g. "11th jee even". A short name saved
+   * for it says which class's batch it is, so it is tried before the hint.
+   */
+  label?: string;
+  /**
    * The organization's real class -> batches map, or null when there is no
    * organization context to load it from.
    */
   batchRules: BatchRules | null;
+  /** Batch name -> the short names an admin has saved for it. */
+  batchAliases?: Record<string, string[]>;
 }
 
 /**
@@ -171,10 +178,12 @@ export function resolveBatchForClass(
     };
   }
 
-  // The application's OWN matcher, not a schedule-specific one: exact, then
-  // case-insensitive. If the institute's batch really is called "JEE Even",
-  // "jee even" resolves here and nowhere else.
-  const exact = matchBatchName(hint, available);
+  // The application's OWN matcher, not a schedule-specific one: the batch's
+  // name, then the short names an admin saved for it. If the institute's batch
+  // really is called "JEE Even", "jee even" resolves here and nowhere else.
+  const named = withAliases(available, input.batchAliases);
+  const exact =
+    matchBatchName(input.label, named) ?? matchBatchName(hint, named);
   if (exact) {
     return {
       status: 'resolved-hint',
@@ -229,10 +238,10 @@ export interface BatchCheckIssue {
  * The save-time gate: no entry may name a batch the organization does not have.
  *
  * The review screen already refuses to submit an unresolved entry, but a client
- * check is a convenience, not a control — `/api/schedule/bulk` accepts whatever
- * JSON it is posted. This is what actually makes "the image is not the batch
- * master" true: text that never matched an existing batch cannot reach the
- * database through this endpoint, whatever the caller sends.
+ * check is a convenience, not a control — a draft (`/api/schedule/days`) holds
+ * whatever JSON it is sent. This is what actually makes "the image is not the
+ * batch master" true: text that never matched an existing batch is never
+ * published, whatever the caller sends.
  */
 export function checkEntryBatches(
   entries: Array<{

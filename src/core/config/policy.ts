@@ -91,7 +91,8 @@ export const PLATFORM_DEFAULTS: Omit<ResolvedPolicy, 'configured'> = {
     // None. Each organization owns its batches and manages them itself; the
     // platform never merges, renames or deletes them on its own. Abhigyan's
     // historical Advanced+Basic rule belongs to the existing system only
-    // (LEGACY_BATCH_MERGE_RULES in services/batchConfigService).
+    // (LEGACY_BATCH_MERGE_RULES in services/batchMergePlan, applied by
+    // scripts/merge-advanced-basic-batches.ts — never on a request).
     mergeRules: [],
   },
   locale: {

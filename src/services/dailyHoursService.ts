@@ -20,9 +20,17 @@
  * 2. Non-class time is not idle time. It is simply presence that no scheduled
  *    class covers — preparation, marking, doubt-solving and meetings all live
  *    there. The report names it neutrally and draws no conclusion from it.
+ *
+ * ── Co-teachers ─────────────────────────────────────────────────────────────
+ * A class taught by two teachers is the whole class for each of them: the main
+ * teacher and every co-teacher are credited its full time. The part of a day's
+ * class hours taught together with someone else is also given on its own
+ * (`coTaughtMinutes`), and each class names the others (`taughtWith`).
  */
 
 import mongoose from 'mongoose';
+import { istEndOfDay, todayKey as istTodayKey } from '../utils/istDate';
+import { getClassesForDateRange, weeklyRowWindow, windowCovers } from './schedule/classesForDate';
 
 // ─── Interval primitives ─────────────────────────────────────────────────────
 
@@ -239,35 +247,88 @@ export class TeacherIdentityIndex {
 // ─── Schedule validity ───────────────────────────────────────────────────────
 
 /**
- * The dates a stored weekly slot actually applied to.
+ * The IST dates a stored weekly slot actually applied to.
  *
  * `from` falls back to `createdAt` when no `effectiveFrom` is set: a slot cannot
  * have applied before the row existed, and projecting today's timetable back
  * over past months would invent class hours that were never scheduled.
+ *
+ * The 'history' window of the shared schedule rule (classesForDate.ts), kept
+ * here under its old name for existing callers.
  */
 export function scheduleWindow(doc: {
   effectiveFrom?: Date | string | null;
   effectiveTo?: Date | string | null;
   createdAt?: Date | string | null;
 }): { from: string | null; to: string | null } {
-  return {
-    from: doc.effectiveFrom
-      ? toYMD(doc.effectiveFrom)
-      : doc.createdAt
-        ? toYMD(doc.createdAt)
-        : null,
-    to: doc.effectiveTo ? toYMD(doc.effectiveTo) : null,
-  };
+  return weeklyRowWindow(doc, 'history');
 }
 
-/** Whether a weekly slot's validity window covers a given local YYYY-MM-DD. */
+/** Whether a weekly slot's validity window covers a given IST YYYY-MM-DD. */
 export function scheduleAppliesOn(
   window: { from: string | null; to: string | null },
   dateKey: string
 ): boolean {
-  if (window.from && dateKey < window.from) return false;
-  if (window.to && dateKey > window.to) return false;
-  return true;
+  return windowCovers(window, dateKey);
+}
+
+// ─── Who taught a class ──────────────────────────────────────────────────────
+
+/** Names that mean "nobody yet". */
+const NO_TEACHER = new Set(['', 'tba', 'tbd', 'n/a', 'na', 'none']);
+
+export interface ClassTeacher {
+  userId: string;
+  isCoTeacher: boolean;
+  /** Everyone else teaching the class, by name. */
+  taughtWith: string[];
+}
+
+/**
+ * Everyone a stored class credits: its main teacher and each co-teacher, once
+ * each. A co-teacher the roster cannot place is not credited, but still makes
+ * the class a co-taught one for the others.
+ */
+export function teachersOfClass(
+  doc: {
+    teacherId?: unknown;
+    teacherName?: unknown;
+    coTeachers?: unknown;
+  },
+  identity: Pick<TeacherIdentityIndex, 'resolve'>
+): ClassTeacher[] {
+  const listed = [
+    { teacherId: doc.teacherId, teacherName: doc.teacherName, co: false },
+    ...(Array.isArray(doc.coTeachers) ? doc.coTeachers : []).map((teacher: any) => ({
+      teacherId: teacher?.teacherId,
+      teacherName: teacher?.teacherName,
+      co: true,
+    })),
+  ];
+  const people = new Map<string, { userId: string | null; name: string; co: boolean }>();
+  for (const { teacherId, teacherName, co } of listed) {
+    const id = teacherId ? String(teacherId).trim() : '';
+    const name = teacherName ? String(teacherName).trim() : '';
+    const userId = identity.resolve(id || null, name || null);
+    if (!userId && NO_TEACHER.has(name.toLowerCase()) && !id) continue;
+    const key = userId ?? (name ? `name:${name.toLowerCase()}` : `id:${id}`);
+    // The main teacher is listed first and stays the main teacher.
+    if (!people.has(key)) people.set(key, { userId, name, co });
+  }
+  const everyone = [...people.entries()];
+  return everyone.flatMap(([key, person]) =>
+    person.userId
+      ? [
+          {
+            userId: person.userId,
+            isCoTeacher: person.co,
+            taughtWith: everyone
+              .filter(([other]) => other !== key)
+              .map(([, other]) => other.name || 'another teacher'),
+          },
+        ]
+      : []
+  );
 }
 
 // ─── Report shapes ───────────────────────────────────────────────────────────
@@ -284,6 +345,10 @@ export interface ReportClass {
   startTime: string;
   endTime: string;
   scheduleType: 'regular' | 'custom';
+  /** This teacher is one of the class's co-teachers, not its main teacher. */
+  isCoTeacher: boolean;
+  /** The others teaching it, by name; empty when this teacher taught it alone. */
+  taughtWith: string[];
   /** Scheduled length of this class, before any overlap with the punch window. */
   scheduledMinutes: number;
   /** How much of it falls inside the punch window — what it contributes. */
@@ -314,6 +379,8 @@ export interface DailyHoursRow {
   incomplete: boolean;
   workingMinutes: number;
   classMinutes: number;
+  /** The part of `classMinutes` taught together with another teacher. */
+  coTaughtMinutes: number;
   nonClassMinutes: number;
   /** Union of every scheduled class, whether or not the teacher was punched in. */
   scheduledMinutes: number;
@@ -341,6 +408,8 @@ export interface BuildRowInput {
     startTime: string;
     endTime: string;
     scheduleType: 'regular' | 'custom';
+    isCoTeacher?: boolean;
+    taughtWith?: string[];
   }>;
   eodDoc: { status?: string; submittedAt?: Date | string } | null;
 }
@@ -367,14 +436,23 @@ export function buildDailyHoursRow(input: BuildRowInput): DailyHoursRow {
   const workingMinutes = totalMinutes(presence);
 
   const classIntervals: Interval[] = [];
+  const coTaughtIntervals: Interval[] = [];
   let perClassSum = 0;
   const classes: ReportClass[] = schedule.map((item) => {
     const interval = toInterval(item.startTime, item.endTime);
     const scheduledMinutes = interval ? interval[1] - interval[0] : 0;
     const countedMinutes = interval ? totalMinutes(intersectIntervals([interval], presence)) : 0;
+    const taughtWith = item.taughtWith ?? [];
     if (interval) classIntervals.push(interval);
+    if (interval && taughtWith.length) coTaughtIntervals.push(interval);
     perClassSum += scheduledMinutes;
-    return { ...item, scheduledMinutes, countedMinutes };
+    return {
+      ...item,
+      isCoTeacher: Boolean(item.isCoTeacher),
+      taughtWith,
+      scheduledMinutes,
+      countedMinutes,
+    };
   });
 
   const scheduledUnion = mergeIntervals(classIntervals);
@@ -382,6 +460,9 @@ export function buildDailyHoursRow(input: BuildRowInput): DailyHoursRow {
   // Class hours are the part of the roster the teacher was actually present for,
   // which keeps non-class hours at or above zero by construction.
   const classMinutes = totalMinutes(intersectIntervals(scheduledUnion, presence));
+  const coTaughtMinutes = totalMinutes(
+    intersectIntervals(mergeIntervals(coTaughtIntervals), presence)
+  );
 
   const eodStatus: EodStatus = !eodDoc
     ? 'NOT_SUBMITTED'
@@ -407,6 +488,7 @@ export function buildDailyHoursRow(input: BuildRowInput): DailyHoursRow {
     incomplete,
     workingMinutes,
     classMinutes,
+    coTaughtMinutes,
     nonClassMinutes: Math.max(0, workingMinutes - classMinutes),
     scheduledMinutes,
     scheduledOutsideWindowMinutes: Math.max(0, scheduledMinutes - classMinutes),
@@ -440,7 +522,6 @@ export async function buildDailyHoursReport(options: DailyHoursOptions): Promise
   const User = require('../models/User').default;
   const Holiday = require('../models/Holiday').default;
   const Attendance = require('../models/Attendance').default;
-  const Schedule = require('../models/Schedule').default;
   const EOD = require('../models/EOD').default;
   // ── Query scope ───────────────────────────────────────────────────────────
   // Every query below spreads `...scope`. It is a TENANT BOUNDARY, not a
@@ -475,12 +556,12 @@ export async function buildDailyHoursReport(options: DailyHoursOptions): Promise
   const identity = new TeacherIdentityIndex(teachers);
   const objectIds = teachers.map((t: any) => t._id);
 
-  // Absent days are never "future absences", so attendance stops at today.
-  const todayEnd = new Date();
-  todayEnd.setHours(23, 59, 59, 999);
+  // Absent days are never "future absences", so attendance stops at the end
+  // of today in IST.
+  const todayEnd = istEndOfDay(istTodayKey());
   const effectiveTo = to > todayEnd ? todayEnd : to;
 
-  const [holidays, attRows, regularSchedules, customSchedules, eods] = await Promise.all([
+  const [holidays, attRows, scheduleDays, eods] = await Promise.all([
     Holiday.find({ ...scope, date: { $gte: from, $lte: to } }).lean(),
     // Same grouping the attendance admin views use: first punch of the day is
     // the clock-in, last is the clock-out.
@@ -502,27 +583,17 @@ export async function buildDailyHoursReport(options: DailyHoursOptions): Promise
         },
       },
     ]),
-    // Retired slots are included: a class that ran last term still happened, and
-    // `effectiveTo` bounds it to the dates it applied to.
-    Schedule.find({
-      ...scope,
-      scheduleType: 'regular',
-      $or: [{ isActive: true }, { effectiveTo: { $exists: true, $ne: null } }],
-    })
-      .select(
-        'subject classLevel batch batches roomNumber startTimeSlot endTimeSlot dayOfWeek teacherId teacherName scheduleType effectiveFrom effectiveTo createdAt'
-      )
-      .lean(),
-    Schedule.find({
-      ...scope,
-      scheduleType: 'custom',
-      date: { $gte: from, $lte: to },
-      $or: [{ isActive: true }, { effectiveTo: { $exists: true, $ne: null } }],
-    })
-      .select(
-        'subject classLevel batch batches roomNumber startTimeSlot endTimeSlot date teacherId teacherName scheduleType'
-      )
-      .lean(),
+    // Each date's classes by the shared rule: the date's daily (custom)
+    // schedule if it has one, else the weekly timetable. 'history' mode:
+    // retired weekly slots count for the dates they ran (`effectiveTo` bounds
+    // them), and `createdAt` stands in for a missing `effectiveFrom`.
+    getClassesForDateRange({
+      fromKey: toYMD(from),
+      toKey: toYMD(to),
+      mode: 'history',
+      select:
+        'subject classLevel batch batches roomNumber startTimeSlot endTimeSlot dayOfWeek date dateKey teacherId teacherName coTeachers scheduleType effectiveFrom effectiveTo createdAt',
+    }),
     EOD.find({ ...scope, date: { $gte: from, $lte: to } })
       .select('teacherId teacherName date status submittedAt')
       .lean(),
@@ -578,7 +649,7 @@ export async function buildDailyHoursReport(options: DailyHoursOptions): Promise
 
   // ── Roster expanded onto real dates ───────────────────────────────────────
   const scheduleByKey = new Map<string, BuildRowInput['schedule']>();
-  const push = (teacherKey: string, dateKey: string, doc: any) => {
+  const push = (teacherKey: string, dateKey: string, doc: any, teacher: ClassTeacher) => {
     const key = `${teacherKey}|${dateKey}`;
     const list = scheduleByKey.get(key) || [];
     list.push({
@@ -590,25 +661,19 @@ export async function buildDailyHoursReport(options: DailyHoursOptions): Promise
       startTime: String(doc.startTimeSlot || ''),
       endTime: String(doc.endTimeSlot || ''),
       scheduleType: doc.scheduleType,
+      isCoTeacher: teacher.isCoTeacher,
+      taughtWith: teacher.taughtWith,
     });
     scheduleByKey.set(key, list);
   };
 
-  for (const doc of regularSchedules as any[]) {
-    const resolved = identity.resolve(doc.teacherId, doc.teacherName);
-    if (!resolved) continue;
-    const window = scheduleWindow(doc);
-    for (const date of dates) {
-      if (date.getDay() !== doc.dayOfWeek) continue;
-      const key = toYMD(date);
-      if (!scheduleAppliesOn(window, key)) continue;
-      push(resolved, key, doc);
+  for (const day of scheduleDays) {
+    // The main teacher and every co-teacher are each credited the whole class.
+    for (const doc of day.classes as any[]) {
+      for (const teacher of teachersOfClass(doc, identity)) {
+        push(teacher.userId, day.dateKey, doc, teacher);
+      }
     }
-  }
-  for (const doc of customSchedules as any[]) {
-    const resolved = identity.resolve(doc.teacherId, doc.teacherName);
-    if (!resolved) continue;
-    push(resolved, toYMD(doc.date), doc);
   }
 
   // ── EOD by user + day ─────────────────────────────────────────────────────
@@ -620,7 +685,7 @@ export async function buildDailyHoursReport(options: DailyHoursOptions): Promise
   }
 
   // ── Rows ──────────────────────────────────────────────────────────────────
-  const todayKey = toYMD(new Date());
+  const todayKey = istTodayKey();
   const rows: DailyHoursRow[] = [];
   for (const user of teachers as any[]) {
     const key = String(user._id);

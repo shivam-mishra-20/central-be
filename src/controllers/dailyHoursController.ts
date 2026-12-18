@@ -84,6 +84,7 @@ class DailyHoursController {
         (acc, row) => {
           acc.workingMinutes += row.workingMinutes;
           acc.classMinutes += row.classMinutes;
+          acc.coTaughtMinutes += row.coTaughtMinutes;
           acc.nonClassMinutes += row.nonClassMinutes;
           // A record with only one punch is still attendance; it is counted as
           // a day with a punch and reported separately as incomplete.
@@ -95,6 +96,7 @@ class DailyHoursController {
         {
           workingMinutes: 0,
           classMinutes: 0,
+          coTaughtMinutes: 0,
           nonClassMinutes: 0,
           daysWithPunch: 0,
           incompleteDays: 0,
