@@ -42,6 +42,24 @@ export const LEGACY_BATCH_MERGE_RULES: ReadonlyArray<BatchMergeRule> = [
   { merge: ['Advanced', 'Basic'], into: 'Advanced/Basic' },
 ];
 
+/**
+ * The batch to use instead of a new one called `name`, when `name` is one the
+ * existing system folds into another ("Advanced" or "Basic", any case or
+ * spacing → "Advanced/Basic"); null for any other name. A new batch of that
+ * name would undo the merge, so the existing system does not make one.
+ */
+export function mergedAwayBatch(
+  name: unknown,
+  rules: ReadonlyArray<BatchMergeRule> = LEGACY_BATCH_MERGE_RULES,
+): string | null {
+  const wanted = normalizeBatchLabel(String(name ?? ''));
+  if (!wanted) return null;
+  const rule = rules.find((r) =>
+    r.merge.some((merged) => normalizeBatchLabel(merged) === wanted),
+  );
+  return rule ? rule.into : null;
+}
+
 /** A stored batch, as the script reads it. */
 export interface MergeBatchRow {
   _id: unknown;

@@ -6,11 +6,12 @@ import type { DayRow } from '../services/schedule/dayRows';
 
 /**
  * How a version came about.
- *   publish  — a draft was published
- *   edit     — one class was added, changed or removed on the Schedule page
- *   clear    — Clear Day
- *   restore  — an earlier version was brought back
- *   existing — the classes the date already had when versions began
+ *   publish   — a draft was published
+ *   edit      — one class was added, changed or removed on the Schedule page
+ *   clear     — Clear Day
+ *   restore   — an earlier version was brought back
+ *   existing  — the classes the date already had when versions began
+ *   unpublish — the date was withdrawn: no classes, and the weekly timetable again
  */
 export const DAY_ACTIONS = [
   'publish',
@@ -18,6 +19,7 @@ export const DAY_ACTIONS = [
   'clear',
   'restore',
   'existing',
+  'unpublish',
 ] as const;
 export type DayAction = (typeof DAY_ACTIONS)[number];
 
@@ -27,12 +29,15 @@ export interface IChangeSummary {
   removed: number;
 }
 
-/** One published state of a date's daily schedule. Written once, never edited. */
+/**
+ * One published state of a date's daily schedule, or its withdrawal. Written
+ * once, never edited.
+ */
 export interface IScheduleDayVersion extends Document {
   orgId?: string | null;
   dateKey: string;
   version: number;
-  /** Every class of the day, as published. Empty for a cleared day. */
+  /** Every class of the day, as published. Empty for a cleared or withdrawn day. */
   rows: DayRow[];
   action: DayAction;
   /** For a restore: the version it brought back. */

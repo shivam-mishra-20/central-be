@@ -10,6 +10,9 @@
  *
  *   had nothing, now has classes → "Schedule for Wed, 16 Dec": all of them
  *   had classes                  → "Schedule updated: Wed, 16 Dec": what changed
+ *
+ * When the date is unpublished, everyone who had classes on it hears only that
+ * (`withdrawnMessages`).
  */
 
 import { formatDateKey } from '../../utils/istDate';
@@ -60,13 +63,14 @@ interface Item {
   who: string[];
 }
 
-const time = (hhmm: string) => {
+/** "5:30 PM" */
+export const clockTime = (hhmm: string) => {
   const [hours, minutes] = hhmm.split(':');
   const hour = Number(hours);
   return `${hour % 12 || 12}:${minutes} ${hour >= 12 ? 'PM' : 'AM'}`;
 };
 
-const audienceLabel = ({ classLevel, batch }: DayAudience) =>
+export const audienceLabel = ({ classLevel, batch }: DayAudience) =>
   `Class ${classLevel}${batch ? ` ${batch}` : ''}`;
 
 /**
@@ -98,7 +102,7 @@ const names = (teachers: { name: string }[]) =>
 function describe(item: Item): string {
   const what = item.who.length && item.what === 'Class' ? [] : [item.what];
   return (
-    `${time(item.start)} ` +
+    `${clockTime(item.start)} ` +
     [
       ...(item.who.length ? [item.who.join(' + ')] : []),
       ...what,
@@ -128,13 +132,13 @@ function describeChange(from: Item, to: Item): string {
       );
   }
   if (from.room !== to.room) parts.push(roomText(to.room) || 'no room');
-  if (from.end !== to.end) parts.push(`until ${time(to.end)}`);
+  if (from.end !== to.end) parts.push(`until ${clockTime(to.end)}`);
   if (from.notes !== to.notes)
     parts.push(to.notes ? `note: ${to.notes}` : 'note removed');
   if (from.who.join() !== to.who.join())
     parts.push(`now ${to.who.join(' + ')}`);
   const which = from.who.length ? ` ${from.who.join(' + ')}` : '';
-  return `${time(to.start)}${which}: ${parts.join(', ')}`;
+  return `${clockTime(to.start)}${which}: ${parts.join(', ')}`;
 }
 
 const keysOf = (item: Item) =>
@@ -153,6 +157,14 @@ const alike = (a: Item, b: Item) =>
 
 const identical = (a: Item, b: Item) =>
   alike(a, b) && a.who.join() === b.who.join();
+
+/** "Wed 16 Dec" */
+export const dayName = (dateKey: string) =>
+  formatDateKey(dateKey, 'en-GB', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+  });
 
 /** Null when nothing differs for them. */
 function messageFor(
@@ -207,11 +219,7 @@ export function messagesFor(input: {
   roomName: (room: number | null) => string;
 }): DayMessages {
   const { people, roomName } = input;
-  const day = formatDateKey(input.dateKey, 'en-GB', {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-  });
+  const day = dayName(input.dateKey);
 
   const batches = new Map<
     string,
@@ -279,6 +287,33 @@ export function messagesFor(input: {
       return message ? [{ teacherId, name, ...message }] : [];
     }),
   };
+}
+
+/** For every batch and teacher of these classes: the date's schedule is taken back. */
+export function withdrawnMessages(input: {
+  dateKey: string;
+  rows: DayRow[];
+  people: People;
+}): DayMessages {
+  const day = dayName(input.dateKey);
+  const message: DayMessage = {
+    title: `Schedule withdrawn: ${day}`,
+    lines: [`The schedule for ${day} was withdrawn.`],
+  };
+  const batches = new Map<string, BatchMessage>();
+  const teachers = new Map<string, TeacherMessage>();
+  for (const row of input.rows) {
+    for (const audience of audiencesOf(row))
+      batches.set(audience.key, {
+        classLevel: audience.classLevel,
+        batch: audience.batch,
+        label: audienceLabel(audience),
+        ...message,
+      });
+    for (const { id, name } of teachersOf(row, input.people))
+      if (id) teachers.set(id, { teacherId: id, name, ...message });
+  }
+  return { batches: [...batches.values()], teachers: [...teachers.values()] };
 }
 
 /** The message as it is sent. */

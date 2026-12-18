@@ -20,6 +20,12 @@
  * 2. Non-class time is not idle time. It is simply presence that no scheduled
  *    class covers — preparation, marking, doubt-solving and meetings all live
  *    there. The report names it neutrally and draws no conclusion from it.
+ *
+ * ── Co-teachers ─────────────────────────────────────────────────────────────
+ * A class taught by two teachers is the whole class for each of them: the main
+ * teacher and every co-teacher are credited its full time. The part of a day's
+ * class hours taught together with someone else is also given on its own
+ * (`coTaughtMinutes`), and each class names the others (`taughtWith`).
  */
 
 import mongoose from 'mongoose';
@@ -266,6 +272,65 @@ export function scheduleAppliesOn(
   return windowCovers(window, dateKey);
 }
 
+// ─── Who taught a class ──────────────────────────────────────────────────────
+
+/** Names that mean "nobody yet". */
+const NO_TEACHER = new Set(['', 'tba', 'tbd', 'n/a', 'na', 'none']);
+
+export interface ClassTeacher {
+  userId: string;
+  isCoTeacher: boolean;
+  /** Everyone else teaching the class, by name. */
+  taughtWith: string[];
+}
+
+/**
+ * Everyone a stored class credits: its main teacher and each co-teacher, once
+ * each. A co-teacher the roster cannot place is not credited, but still makes
+ * the class a co-taught one for the others.
+ */
+export function teachersOfClass(
+  doc: {
+    teacherId?: unknown;
+    teacherName?: unknown;
+    coTeachers?: unknown;
+  },
+  identity: Pick<TeacherIdentityIndex, 'resolve'>
+): ClassTeacher[] {
+  const listed = [
+    { teacherId: doc.teacherId, teacherName: doc.teacherName, co: false },
+    ...(Array.isArray(doc.coTeachers) ? doc.coTeachers : []).map((teacher: any) => ({
+      teacherId: teacher?.teacherId,
+      teacherName: teacher?.teacherName,
+      co: true,
+    })),
+  ];
+  const people = new Map<string, { userId: string | null; name: string; co: boolean }>();
+  for (const { teacherId, teacherName, co } of listed) {
+    const id = teacherId ? String(teacherId).trim() : '';
+    const name = teacherName ? String(teacherName).trim() : '';
+    const userId = identity.resolve(id || null, name || null);
+    if (!userId && NO_TEACHER.has(name.toLowerCase()) && !id) continue;
+    const key = userId ?? (name ? `name:${name.toLowerCase()}` : `id:${id}`);
+    // The main teacher is listed first and stays the main teacher.
+    if (!people.has(key)) people.set(key, { userId, name, co });
+  }
+  const everyone = [...people.entries()];
+  return everyone.flatMap(([key, person]) =>
+    person.userId
+      ? [
+          {
+            userId: person.userId,
+            isCoTeacher: person.co,
+            taughtWith: everyone
+              .filter(([other]) => other !== key)
+              .map(([, other]) => other.name || 'another teacher'),
+          },
+        ]
+      : []
+  );
+}
+
 // ─── Report shapes ───────────────────────────────────────────────────────────
 
 /** Mirrors the existing `EOD.status` enum, plus the absence of a document. */
@@ -280,6 +345,10 @@ export interface ReportClass {
   startTime: string;
   endTime: string;
   scheduleType: 'regular' | 'custom';
+  /** This teacher is one of the class's co-teachers, not its main teacher. */
+  isCoTeacher: boolean;
+  /** The others teaching it, by name; empty when this teacher taught it alone. */
+  taughtWith: string[];
   /** Scheduled length of this class, before any overlap with the punch window. */
   scheduledMinutes: number;
   /** How much of it falls inside the punch window — what it contributes. */
@@ -310,6 +379,8 @@ export interface DailyHoursRow {
   incomplete: boolean;
   workingMinutes: number;
   classMinutes: number;
+  /** The part of `classMinutes` taught together with another teacher. */
+  coTaughtMinutes: number;
   nonClassMinutes: number;
   /** Union of every scheduled class, whether or not the teacher was punched in. */
   scheduledMinutes: number;
@@ -337,6 +408,8 @@ export interface BuildRowInput {
     startTime: string;
     endTime: string;
     scheduleType: 'regular' | 'custom';
+    isCoTeacher?: boolean;
+    taughtWith?: string[];
   }>;
   eodDoc: { status?: string; submittedAt?: Date | string } | null;
 }
@@ -363,14 +436,23 @@ export function buildDailyHoursRow(input: BuildRowInput): DailyHoursRow {
   const workingMinutes = totalMinutes(presence);
 
   const classIntervals: Interval[] = [];
+  const coTaughtIntervals: Interval[] = [];
   let perClassSum = 0;
   const classes: ReportClass[] = schedule.map((item) => {
     const interval = toInterval(item.startTime, item.endTime);
     const scheduledMinutes = interval ? interval[1] - interval[0] : 0;
     const countedMinutes = interval ? totalMinutes(intersectIntervals([interval], presence)) : 0;
+    const taughtWith = item.taughtWith ?? [];
     if (interval) classIntervals.push(interval);
+    if (interval && taughtWith.length) coTaughtIntervals.push(interval);
     perClassSum += scheduledMinutes;
-    return { ...item, scheduledMinutes, countedMinutes };
+    return {
+      ...item,
+      isCoTeacher: Boolean(item.isCoTeacher),
+      taughtWith,
+      scheduledMinutes,
+      countedMinutes,
+    };
   });
 
   const scheduledUnion = mergeIntervals(classIntervals);
@@ -378,6 +460,9 @@ export function buildDailyHoursRow(input: BuildRowInput): DailyHoursRow {
   // Class hours are the part of the roster the teacher was actually present for,
   // which keeps non-class hours at or above zero by construction.
   const classMinutes = totalMinutes(intersectIntervals(scheduledUnion, presence));
+  const coTaughtMinutes = totalMinutes(
+    intersectIntervals(mergeIntervals(coTaughtIntervals), presence)
+  );
 
   const eodStatus: EodStatus = !eodDoc
     ? 'NOT_SUBMITTED'
@@ -403,6 +488,7 @@ export function buildDailyHoursRow(input: BuildRowInput): DailyHoursRow {
     incomplete,
     workingMinutes,
     classMinutes,
+    coTaughtMinutes,
     nonClassMinutes: Math.max(0, workingMinutes - classMinutes),
     scheduledMinutes,
     scheduledOutsideWindowMinutes: Math.max(0, scheduledMinutes - classMinutes),
@@ -506,7 +592,7 @@ export async function buildDailyHoursReport(options: DailyHoursOptions): Promise
       toKey: toYMD(to),
       mode: 'history',
       select:
-        'subject classLevel batch batches roomNumber startTimeSlot endTimeSlot dayOfWeek date dateKey teacherId teacherName scheduleType effectiveFrom effectiveTo createdAt',
+        'subject classLevel batch batches roomNumber startTimeSlot endTimeSlot dayOfWeek date dateKey teacherId teacherName coTeachers scheduleType effectiveFrom effectiveTo createdAt',
     }),
     EOD.find({ ...scope, date: { $gte: from, $lte: to } })
       .select('teacherId teacherName date status submittedAt')
@@ -563,7 +649,7 @@ export async function buildDailyHoursReport(options: DailyHoursOptions): Promise
 
   // ── Roster expanded onto real dates ───────────────────────────────────────
   const scheduleByKey = new Map<string, BuildRowInput['schedule']>();
-  const push = (teacherKey: string, dateKey: string, doc: any) => {
+  const push = (teacherKey: string, dateKey: string, doc: any, teacher: ClassTeacher) => {
     const key = `${teacherKey}|${dateKey}`;
     const list = scheduleByKey.get(key) || [];
     list.push({
@@ -575,15 +661,18 @@ export async function buildDailyHoursReport(options: DailyHoursOptions): Promise
       startTime: String(doc.startTimeSlot || ''),
       endTime: String(doc.endTimeSlot || ''),
       scheduleType: doc.scheduleType,
+      isCoTeacher: teacher.isCoTeacher,
+      taughtWith: teacher.taughtWith,
     });
     scheduleByKey.set(key, list);
   };
 
   for (const day of scheduleDays) {
+    // The main teacher and every co-teacher are each credited the whole class.
     for (const doc of day.classes as any[]) {
-      const resolved = identity.resolve(doc.teacherId, doc.teacherName);
-      if (!resolved) continue;
-      push(resolved, day.dateKey, doc);
+      for (const teacher of teachersOfClass(doc, identity)) {
+        push(teacher.userId, day.dateKey, doc, teacher);
+      }
     }
   }
 

@@ -28,6 +28,9 @@ export interface IDayDraft {
   updatedBy?: mongoose.Types.ObjectId;
 }
 
+export const DAY_STATUSES = ['draft', 'published', 'unpublished'] as const;
+export type DayStatusName = (typeof DAY_STATUSES)[number];
+
 /**
  * One IST date of an organization's daily schedule: whether it is published,
  * which version, and the draft under review, if any. The classes themselves
@@ -41,10 +44,20 @@ export interface IScheduleDay extends Document {
   orgId?: string | null;
   /** "YYYY-MM-DD" in IST. */
   dateKey: string;
-  /** 'published' from the first publish on, also while a newer draft waits. */
-  status: 'draft' | 'published';
-  /** 0 until the first publish. */
+  /**
+   * 'published' from the first publish on, also while a newer draft waits.
+   * 'unpublished' once that was withdrawn: its versions are kept, and the next
+   * publish is a first one again.
+   */
+  status: DayStatusName;
+  /** The newest version kept, an unpublish included. 0 until the first publish. */
   publishedVersion: number;
+  /**
+   * The version the date went live with: 1 (also when absent), or a later one
+   * after it was unpublished. Any version above it updates what people saw.
+   */
+  firstVersion?: number;
+  /** When, and by whom, `publishedVersion` was made. */
   publishedAt?: Date;
   publishedBy?: mongoose.Types.ObjectId;
   draft?: IDayDraft;
@@ -90,8 +103,9 @@ const scheduleDaySchema = new Schema<IScheduleDay>(
         message: 'dateKey must be a real date written YYYY-MM-DD',
       },
     },
-    status: { type: String, enum: ['draft', 'published'], default: 'draft' },
+    status: { type: String, enum: DAY_STATUSES, default: 'draft' },
     publishedVersion: { type: Number, default: 0, min: 0 },
+    firstVersion: { type: Number, min: 1 },
     publishedAt: { type: Date },
     publishedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     draft: { type: draftSchema },

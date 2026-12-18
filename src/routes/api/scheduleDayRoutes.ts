@@ -10,6 +10,10 @@
  *   POST   /:dateKey/publish      publish the draft
  *   GET    /:dateKey/versions     what was published, newest first
  *   POST   /:dateKey/restore      publish an earlier version again
+ *   POST   /:dateKey/unpublish    withdraw the date: the weekly timetable applies again
+ *
+ * Publishing and restoring are refused (409 CONFIRMATION_NEEDED) until each of
+ * the preview's `confirmations` is named in `confirmed` (dayConfirmations.ts).
  *
  * All of it is for people who may change the timetable, reading included: a
  * draft is not the schedule yet. Everyone else reads the published classes
@@ -29,6 +33,7 @@ import {
   publishDay,
   restoreDay,
   saveDraft,
+  unpublishDay,
   type DayOutcome,
 } from '../../services/schedule/scheduleDays';
 import { invalidateCacheOn } from '../../utils/cacheHelpers';
@@ -73,13 +78,14 @@ function forDate(
   };
 }
 
-/** What a publish or a restore did, with who was told by name. */
-const done = ({ messages, ...outcome }: DayOutcome) => ({
+/** What a change to the day did, with who was told by name. */
+const done = (
+  { messages, ...outcome }: DayOutcome,
+  message = `Published as version ${outcome.version}.`,
+) => ({
   success: true,
   ...outcome,
-  message: outcome.changed
-    ? `Published as version ${outcome.version}.`
-    : 'Nothing changed.',
+  message: outcome.changed ? message : 'Nothing changed.',
   notified: {
     batches: messages.batches.map((message) => message.label),
     teachers: messages.teachers.map((message) => message.name),
@@ -175,7 +181,7 @@ router.post(
   requireTimetableEditor,
   invalidateCacheOn(['schedule']),
   forDate(async (dateKey, req, res) => {
-    const { draftUpdatedAt, fromVersion } = req.body ?? {};
+    const { draftUpdatedAt, fromVersion, confirmed } = req.body ?? {};
     res.json(
       done(
         await publishDay({
@@ -183,6 +189,7 @@ router.post(
           userId: userIdOf(req),
           draftUpdatedAt,
           fromVersion,
+          confirmed,
         }),
       ),
     );
@@ -204,7 +211,7 @@ router.post(
   requireTimetableEditor,
   invalidateCacheOn(['schedule']),
   forDate(async (dateKey, req, res) => {
-    const { version, fromVersion } = req.body ?? {};
+    const { version, fromVersion, confirmed } = req.body ?? {};
     res.json(
       done(
         await restoreDay({
@@ -212,7 +219,27 @@ router.post(
           userId: userIdOf(req),
           version,
           fromVersion,
+          confirmed,
         }),
+      ),
+    );
+  }),
+);
+
+router.post(
+  '/:dateKey/unpublish',
+  authMiddleware,
+  requireTimetableEditor,
+  invalidateCacheOn(['schedule']),
+  forDate(async (dateKey, req, res) => {
+    res.json(
+      done(
+        await unpublishDay({
+          dateKey,
+          userId: userIdOf(req),
+          fromVersion: req.body?.fromVersion,
+        }),
+        'Unpublished. The weekly timetable applies to this date again.',
       ),
     );
   }),

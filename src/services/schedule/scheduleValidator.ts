@@ -125,7 +125,10 @@ function batchSet(s: ScheduleSession): Set<string> {
   return new Set(all);
 }
 
-function sameClass(a: ScheduleSession, b: ScheduleSession): boolean {
+export function sameClass(
+  a: Pick<ScheduleSession, 'classLevel'>,
+  b: Pick<ScheduleSession, 'classLevel'>,
+): boolean {
   const an = normalizeClassValue(a.classLevel) || String(a.classLevel || '').trim();
   const bn = normalizeClassValue(b.classLevel) || String(b.classLevel || '').trim();
   return !!an && an === bn;
@@ -211,7 +214,8 @@ export function isSameSession(a: ScheduleSession, b: ScheduleSession): boolean {
  *   9th Sanyam  5:30-6:30  Govind sir     P3
  *   9th ICSE    5:30-6:30  Chandan sir    P3   -> a clash: two teachers, one room
  *
- * The batches may be of different classes. Requires the SAME room by default:
+ * The batches may be of different classes; that the admin is asked to confirm
+ * (rule `combinedAcrossClasses`). Requires the SAME room by default:
  * the same teacher against two batches in two DIFFERENT rooms is one person in
  * two places, and stays a conflict.
  *
@@ -278,11 +282,16 @@ export function findSessionConflicts(
     // A combined session shares its room by definition — that is the whole
     // arrangement — so the room rule does not apply to this pair.
     if (combined) {
-      push(issues, policy.combinedClass, {
-        tempId: entry.tempId,
-        rule: 'combinedClass',
-        message: `Combined class with ${sessionLabel(other)} (${other.startTimeSlot}-${other.endTimeSlot}).`,
-      });
+      const oneClass = sameClass(entry, other);
+      push(
+        issues,
+        oneClass ? policy.combinedClass : policy.combinedAcrossClasses,
+        {
+          tempId: entry.tempId,
+          rule: oneClass ? 'combinedClass' : 'combinedAcrossClasses',
+          message: `Combined ${oneClass ? 'class' : 'across classes'} with ${sessionLabel(other)} (${other.startTimeSlot}-${other.endTimeSlot}).`,
+        },
+      );
     } else if (
       entry.roomNumber !== null &&
       entry.roomNumber === other.roomNumber

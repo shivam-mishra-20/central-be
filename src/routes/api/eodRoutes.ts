@@ -65,7 +65,7 @@ router.get('/scheduled-classes', authMiddleware, async (req: AuthRequest, res: R
     // one, else the weekly timetable.
     const day = await getClassesForDate({ dateKey, filters: { teacherId: String(teacherId) } });
 
-    const allSchedules = day.classes.map((schedule: any) => ({
+    const allSchedules = day.classes.map((schedule) => ({
       scheduleId: schedule._id,
       subject: schedule.subject,
       classLevel: schedule.classLevel,

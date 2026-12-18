@@ -5,8 +5,8 @@
  *
  * ── About the day ───────────────────────────────────────────────────────────
  * `day` says what the classes come from, and `updatedAt` when a published day
- * was last changed. It is null on a first publish: there was nothing before it
- * to update.
+ * was last changed. It is null on a first publish, also one after the date was
+ * unpublished: there was nothing before it to update.
  *
  * ── Combined classes ────────────────────────────────────────────────────────
  * Two batches sitting together are two stored classes, so that each batch finds
@@ -273,7 +273,7 @@ export function dayInfoOf(day: ClassesForDate<unknown>): DayInfo {
     source: day.source,
     publishedVersion: version,
     publishedAt,
-    updatedAt: version !== null && version > 1 ? publishedAt : null,
+    updatedAt: day.published?.updated ? publishedAt : null,
   };
 }
 

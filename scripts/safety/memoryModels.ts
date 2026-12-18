@@ -606,6 +606,11 @@ export function reset(): void {
   store.clear();
 }
 
+/** Empty one model's collection. */
+export function emptyRows(modelName: string): void {
+  rowsOf(modelName).length = 0;
+}
+
 /**
  * A MongoDB DRIVER collection over plain rows — the subset a maintenance
  * script uses (find/toArray with an inclusion projection, countDocuments,

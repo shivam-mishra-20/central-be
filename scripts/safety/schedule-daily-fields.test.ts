@@ -12,6 +12,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import {
+  CONFIRMED,
   bootScheduleRouter,
   check,
   finish,
@@ -160,11 +161,42 @@ async function main() {
     section('Adding by hand: one combined class, or a clash');
     const inP4 = aClass({ roomNumber: 6, batch: 'Commerce CBSE' });
     await post(inP4);
-    r = await post({ ...inP4, classLevel: '12', batch: 'JEE' });
+    const acrossClasses = { ...inP4, classLevel: '12', batch: 'JEE' };
+    const had = rowsIn('Schedule').length;
+    r = await post(acrossClasses);
+    eq(
+      'the same teacher and room for another class: the admin is asked (409)',
+      [
+        r.status,
+        r.body.code,
+        r.body.confirmations?.map((c: any) => c.rule),
+        rowsIn('Schedule').length - had,
+      ],
+      [409, 'CONFIRMATION_NEEDED', ['combinedAcrossClasses'], 0],
+    );
+    r = await post({ ...acrossClasses, confirmed: ['combinedAcrossClasses'] });
     check(
-      'the same teacher and room for another class is one combined class',
-      r.status === 201,
+      'confirmed, it is one combined class',
+      r.status === 201 && stored(r.body._id)?.confirmed === undefined,
       j(r.body),
+    );
+    const acrossId = r.body._id;
+    r = await api.call('PUT', `/api/schedule/${acrossId}`, admin, {
+      subject: 'Accountancy',
+    });
+    eq(
+      'an edit of it asks too',
+      [r.status, r.body.code],
+      [409, 'CONFIRMATION_NEEDED'],
+    );
+    r = await api.call('PUT', `/api/schedule/${acrossId}`, admin, {
+      subject: 'Accountancy',
+      confirmed: ['combinedAcrossClasses'],
+    });
+    eq(
+      'and saves once confirmed',
+      [r.status, r.body.subject],
+      [200, 'Accountancy'],
     );
     r = await post({
       ...inP4,
@@ -465,7 +497,9 @@ async function main() {
     );
 
     await draft(entries);
-    r = await api.call('POST', `/api/schedule/days/${other}/publish`, admin);
+    r = await api.call('POST', `/api/schedule/days/${other}/publish`, admin, {
+      confirmed: CONFIRMED,
+    });
     check(
       'published',
       r.status === 200 && r.body.summary?.added === 3,
@@ -615,6 +649,51 @@ async function main() {
       'an ordinary edit leaves short names alone',
       [r.status, aliases()],
       [200, ['11th comm cbse']],
+    );
+
+    // "Advanced" and "Basic" are folded into "Advanced/Basic" by
+    // scripts/merge-advanced-basic-batches.ts; a new one would undo that.
+    const batchCount = rowsIn('Batch').length;
+    for (const name of ['Advanced', ' basic ', 'ADVANCED', 'Ba sic']) {
+      r = await api.call('POST', '/api/schedule/batches', admin, {
+        name,
+        classLevels: ['10'],
+      });
+      eq(
+        `a new batch called "${name}" is refused (400)`,
+        [r.status, r.body.error, r.body.code],
+        [400, 'Use the existing Advanced/Basic batch.', 'MERGED_BATCH_NAME'],
+      );
+    }
+    eq('none was made', rowsIn('Batch').length, batchCount);
+    r = await api.call('PUT', `/api/schedule/batches/${comm._id}`, admin, {
+      name: 'Basic',
+    });
+    eq(
+      'nor can a batch be renamed to one (400)',
+      [r.status, r.body.error],
+      [400, 'Use the existing Advanced/Basic batch.'],
+    );
+    for (const name of ['Advanced/Basic', 'Advanced Physics']) {
+      r = await api.call('POST', '/api/schedule/batches', admin, {
+        name,
+        classLevels: ['10'],
+      });
+      eq(`"${name}" is an ordinary name (201)`, r.status, 201);
+    }
+    const [oldAdvanced] = seed('Batch', [
+      { name: 'Advanced', classLevels: ['10'], aliases: [] },
+    ]);
+    r = await api.call(
+      'PUT',
+      `/api/schedule/batches/${oldAdvanced._id}`,
+      admin,
+      { name: 'Advanced', classLevels: ['10', '9'], description: 'Old' },
+    );
+    eq(
+      'an existing "Advanced" is left to the merge script: it can still be edited',
+      [r.status, r.body.name, r.body.classLevels],
+      [200, 'Advanced', ['9', '10']],
     );
 
     const data = await getBatchMatchData();

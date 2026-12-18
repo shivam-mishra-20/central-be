@@ -15,6 +15,8 @@ import {
   mergeIntervals,
   scheduleAppliesOn,
   scheduleWindow,
+  TeacherIdentityIndex,
+  teachersOfClass,
   timeToMinutes,
   toInterval,
   totalMinutes,
@@ -189,6 +191,87 @@ check('eod: approved', eodStatus({ status: 'approved' }), 'APPROVED');
 check('eod: rejected', eodStatus({ status: 'rejected' }), 'REJECTED');
 // A legacy document with no status is submitted-but-unresolved, not missing.
 check('eod: absent status field reads as pending', eodStatus({}), 'PENDING');
+
+// ── Co-teachers: each is credited the whole class ──────────────────────────
+const staff = new TeacherIdentityIndex([
+  { _id: 'garima', name: 'Garima Shah' },
+  { _id: 'nitesh', name: 'Nitesh Thakur', firebaseUid: 'fb-nitesh' },
+  { _id: 'ayesha', name: 'Ayesha Khan' },
+]);
+const shared = {
+  teacherId: 'garima',
+  teacherName: 'Garima Shah',
+  coTeachers: [
+    { teacherId: 'fb-nitesh', teacherName: 'Nitesh Thakur' },
+    { teacherName: 'Ayesha Khan' },
+    { teacherName: 'Visiting Faculty' },
+  ],
+};
+check(
+  'co-taught: the main teacher and every co-teacher the roster knows are credited',
+  teachersOfClass(shared, staff).map((t) => [t.userId, t.isCoTeacher, t.taughtWith.length]),
+  [
+    ['garima', false, 3],
+    ['nitesh', true, 3],
+    ['ayesha', true, 3],
+  ]
+);
+check(
+  'co-taught: each is told who else taught it, unknown names included',
+  teachersOfClass(shared, staff)[1].taughtWith,
+  ['Garima Shah', 'Ayesha Khan', 'Visiting Faculty']
+);
+check(
+  'co-taught: someone listed twice is credited once, as the main teacher',
+  teachersOfClass(
+    { teacherId: 'garima', teacherName: 'Garima Shah', coTeachers: [{ teacherId: 'garima' }] },
+    staff
+  ),
+  [{ userId: 'garima', isCoTeacher: false, taughtWith: [] }]
+);
+check(
+  'co-taught: a class nobody teaches yet credits nobody',
+  teachersOfClass({ teacherName: 'TBA', coTeachers: [] }, staff),
+  []
+);
+check(
+  'co-taught: an unplaced co-teacher still makes it co-taught for the main teacher',
+  teachersOfClass({ teacherId: 'garima', coTeachers: [{ teacherName: 'Guest' }] }, staff),
+  [{ userId: 'garima', isCoTeacher: false, taughtWith: ['Guest'] }]
+);
+
+const coClass = (startTime: string, endTime: string, taughtWith: string[], isCoTeacher = false) => ({
+  ...cls(startTime, endTime),
+  taughtWith,
+  isCoTeacher,
+});
+const asCoTeacher = buildDailyHoursRow({
+  ...base,
+  attendance: { clockIn: '09:00', clockOut: '18:00', punchCount: 2 },
+  schedule: [coClass('10:00', '11:30', ['Garima Shah'], true), cls('14:00', '15:00')],
+  eodDoc: null,
+});
+check('co-taught: a co-teacher counts the full class', asCoTeacher.classMinutes, 150);
+check('co-taught: shown on its own', asCoTeacher.coTaughtMinutes, 90);
+check(
+  'co-taught: each class says so',
+  asCoTeacher.classes.map((c) => [c.isCoTeacher, c.taughtWith]),
+  [
+    [true, ['Garima Shah']],
+    [false, []],
+  ]
+);
+check(
+  'co-taught: inside the in and out times only, like class hours',
+  buildDailyHoursRow({
+    ...base,
+    attendance: { clockIn: '11:00', clockOut: '18:00', punchCount: 2 },
+    schedule: [coClass('10:00', '12:00', ['Garima Shah'])],
+    eodDoc: null,
+  }).coTaughtMinutes,
+  60
+);
+check('co-taught: none on a day taught alone', spec.coTaughtMinutes, 0);
 
 // ── Schedule validity: today's timetable is not projected backwards ─────────
 const win = scheduleWindow({ effectiveFrom: new Date(2026, 8, 1), effectiveTo: new Date(2026, 8, 30) });

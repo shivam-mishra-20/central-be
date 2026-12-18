@@ -1,12 +1,18 @@
 /**
  * The life of a date's daily schedule: a draft is saved, published as a
- * version, corrected, cleared, or put back to an earlier version.
+ * version, corrected, cleared, put back to an earlier version, or withdrawn.
  *
  * ── One way to change a published day ───────────────────────────────────────
  * Publishing, restoring and clearing all hand the day's full list of classes to
  * `replaceDay`. It writes only the rows that differ, keeps the result as a new
  * version, and works out who has to be told. Single-class edits write their own
  * row and go through `recordingEdits`, which does the same bookkeeping.
+ *
+ * ── Unpublishing ────────────────────────────────────────────────────────────
+ * Clearing a date publishes it without classes; unpublishing takes the date's
+ * schedule back, so that the weekly timetable applies to it again
+ * (`unpublishDay`). It is a version too, without classes, and numbers go on
+ * from it: `firstVersion` says where the date's present life began.
  *
  * ── If it is cut off half way ───────────────────────────────────────────────
  * Everything is one transaction where the database has them. Where it does not
@@ -26,7 +32,10 @@ import { getScheduleRooms, roomLabel } from '../../core/config/scheduleRooms';
 import { inTransaction } from '../../core/db/transaction';
 import { requireTenantScope } from '../../core/tenancy';
 import Schedule, { type ScheduleSource } from '../../models/Schedule';
-import ScheduleDay, { type IDaySource } from '../../models/ScheduleDay';
+import ScheduleDay, {
+  type DayStatusName,
+  type IDaySource,
+} from '../../models/ScheduleDay';
 import ScheduleDayVersion, {
   type DayAction,
   type IChangeSummary,
@@ -46,7 +55,17 @@ import {
   dailyRowsClause,
 } from './classesForDate';
 import { checkDay, dayRowsFrom, type DayEntry } from './dayChecks';
-import { bodyOf, messagesFor, type DayMessages } from './dayMessages';
+import {
+  confirmationsFor,
+  unconfirmed,
+  type Confirmation,
+} from './dayConfirmations';
+import {
+  bodyOf,
+  messagesFor,
+  withdrawnMessages,
+  type DayMessages,
+} from './dayMessages';
 import {
   classKey,
   dayRowOf,
@@ -91,8 +110,9 @@ const MOST_ROWS = 500;
 /** A stored day as these functions read it. */
 interface DayDoc {
   dateKey: string;
-  status: 'draft' | 'published';
+  status: DayStatusName;
   publishedVersion: number;
+  firstVersion?: number;
   publishedAt?: Date;
   publishedBy?: unknown;
   draft?: {
@@ -171,9 +191,10 @@ const stamp = (date: Date | undefined) =>
 
 export interface DayStatus {
   dateKey: string;
-  status: 'draft' | 'published';
+  status: DayStatusName;
   /** 0 for a date that is live from before versions were kept. */
   publishedVersion: number;
+  /** When, and by whom, that version was made; for an unpublished date, when it was withdrawn. */
   publishedAt: string | null;
   publishedBy: string;
   /** Null when nobody is working on a new version. */
@@ -209,7 +230,7 @@ function statusOf(day: DayDoc, nameOf: (id: unknown) => string): DayStatus {
   };
 }
 
-/** Every date in a range that is published or being drafted. */
+/** Every date in a range that is published, was, or is being drafted. */
 export async function listDays(
   fromKey: string,
   toKey: string,
@@ -413,6 +434,8 @@ interface DayChange {
   draftUpdatedAt?: string;
   /** The version the admin was looking at, when they said. */
   fromVersion?: number;
+  /** The questions the admin answered yes to. Absent: nothing is asked (Clear Day). */
+  confirmed?: unknown[];
 }
 
 export interface DayOutcome {
@@ -426,15 +449,19 @@ export interface DayOutcome {
 
 const NO_MESSAGES: DayMessages = { batches: [], teachers: [] };
 
+/** The accounts of everyone teaching these classes. */
+const peopleOf = (rows: DayRow[]): Promise<People> =>
+  loadPeople(
+    rows.flatMap((row) =>
+      teachersOf(row).flatMap((teacher) => (teacher.id ? [teacher.id] : [])),
+    ),
+  );
+
 /** What going from `before` to `after` means, for the admin and for everyone else. */
 async function compare(dateKey: string, before: DayRow[], after: DayRow[]) {
   const [{ rooms }, people] = await Promise.all([
     getScheduleRooms(),
-    loadPeople(
-      [...before, ...after].flatMap((row) =>
-        teachersOf(row).flatMap((teacher) => (teacher.id ? [teacher.id] : [])),
-      ),
-    ),
+    peopleOf([...before, ...after]),
   ]);
   const diff = diffRows(dateKey, before, after, people);
   return {
@@ -456,7 +483,10 @@ async function compare(dateKey: string, before: DayRow[], after: DayRow[]) {
   };
 }
 
-/** Keep the day's classes as a version, and mark the date published at it. */
+/**
+ * Keep the day's classes as a version, and mark the date published at it (or
+ * unpublished by it).
+ */
 async function saveVersion(
   dateKey: string,
   version: number,
@@ -469,10 +499,15 @@ async function saveVersion(
     publishedAt: Date;
     publishedBy: unknown;
   },
-  options: { session?: ClientSession; spendDraft?: boolean } = {},
+  options: {
+    session?: ClientSession;
+    spendDraft?: boolean;
+    /** The date was not published before: its first version, or the first again. */
+    first?: boolean;
+  } = {},
 ): Promise<void> {
   const scope = requireTenantScope('schedule day version');
-  const { session, spendDraft } = options;
+  const { session, spendDraft, first } = options;
   const { publishedAt, publishedBy } = fields;
   // By its number, so that a publish sent again writes the same version again.
   await ScheduleDayVersion.findOneAndUpdate(
@@ -484,8 +519,9 @@ async function saveVersion(
     { ...scope, dateKey },
     {
       $set: {
-        status: 'published',
+        status: fields.action === 'unpublish' ? 'unpublished' : 'published',
         publishedVersion: version,
+        ...(first ? { firstVersion: version } : {}),
         publishedAt,
         publishedBy,
       },
@@ -521,7 +557,7 @@ async function standingOf(dateKey: string, session?: ClientSession) {
       publishedAt: newest.createdAt ?? new Date(),
       publishedBy: newest.createdBy,
     },
-    { session },
+    { session, first: true },
   );
   return { day, classes, published: true, version: 1 };
 }
@@ -656,6 +692,19 @@ async function replaceDay(
       };
     }
 
+    if (change.confirmed) {
+      const open = unconfirmed(
+        confirmationsFor(dateKey, before, rows),
+        change.confirmed,
+      );
+      if (open.length)
+        throw new DayError(
+          409,
+          `Confirm this first: ${open.map(({ message }) => message).join(' ')}`,
+          { code: 'CONFIRMATION_NEEDED', confirmations: open },
+        );
+    }
+
     // No transaction to undo a publish that stops half way: see the header.
     if (!session && !day?.publishing)
       await ScheduleDay.findOneAndUpdate(
@@ -680,7 +729,7 @@ async function replaceDay(
         publishedAt: new Date(),
         publishedBy: userId,
       },
-      { session, spendDraft },
+      { session, spendDraft, first: !published },
     );
     return {
       changed: true,
@@ -729,7 +778,7 @@ function announce(
   });
 }
 
-// ─── Publish, restore, clear ─────────────────────────────────────────────────
+// ─── Publish, restore, clear, unpublish ──────────────────────────────────────
 
 /** The draft's rows as classes, or what still has to be fixed on them. */
 async function draftToPublish(dateKey: string, day: DayDoc | null) {
@@ -759,6 +808,8 @@ async function versionToRestore(dateKey: string, version: unknown) {
         ...requireTenantScope('schedule day version'),
         dateKey,
         version: number,
+        // Nothing was published then; Clear Day is the way to a day without classes.
+        action: { $ne: 'unpublish' },
       }).lean()
     : null;
   if (!found) throw new DayError(404, 'That version does not exist.');
@@ -815,22 +866,27 @@ export async function previewDay(dateKey: string, version?: unknown) {
       changed: false,
       summary: null,
       messages: NO_MESSAGES,
+      confirmations: [] as Confirmation[],
     };
   const before = day?.publishing?.rows.map(dayRowOf) ?? classes;
   const { differs, summary, messages } = await compare(dateKey, before, rows);
+  const changed = !published || differs;
   return {
     ...about,
     valid,
     issues,
     draftUpdatedAt,
-    changed: !published || differs,
+    changed,
     summary,
     messages,
+    /** Each must be named in `confirmed` when this is published. */
+    confirmations: changed ? confirmationsFor(dateKey, before, rows) : [],
   };
 }
 
 const versionSeen = (value: unknown) =>
   typeof value === 'number' ? { fromVersion: value } : {};
+const answered = (value: unknown) => (Array.isArray(value) ? value : []);
 
 /** Publish the date's draft. Refused while anything on it is an error. */
 export async function publishDay(input: {
@@ -839,6 +895,8 @@ export async function publishDay(input: {
   /** The draft and the version the admin was looking at, when they said. */
   draftUpdatedAt?: unknown;
   fromVersion?: unknown;
+  /** The rules of the preview's `confirmations` the admin said yes to. */
+  confirmed?: unknown;
 }): Promise<DayOutcome> {
   const { dateKey, userId } = input;
   const draft = await draftToPublish(dateKey, await findDay(dateKey));
@@ -855,6 +913,7 @@ export async function publishDay(input: {
     rows: draft.rows,
     userId,
     draftUpdatedAt: draft.draftUpdatedAt,
+    confirmed: answered(input.confirmed),
     ...versionSeen(input.fromVersion),
   });
 }
@@ -865,6 +924,7 @@ export async function restoreDay(input: {
   userId: string;
   version: unknown;
   fromVersion?: unknown;
+  confirmed?: unknown;
 }): Promise<DayOutcome> {
   const { dateKey, userId } = input;
   const { version, source, rows } = await versionToRestore(
@@ -877,6 +937,7 @@ export async function restoreDay(input: {
     source,
     rows,
     userId,
+    confirmed: answered(input.confirmed),
     ...versionSeen(input.fromVersion),
   });
 }
@@ -896,6 +957,74 @@ export async function clearDay(
     rows: [],
     userId,
   });
+}
+
+/**
+ * Withdraw a date: its daily classes are switched off and the weekly timetable
+ * applies again. Every batch and teacher with a class in any version since the
+ * date went live was told about it, also if a later version left them out, so
+ * each of them is told now. A draft that is waiting stays.
+ */
+export async function unpublishDay(input: {
+  dateKey: string;
+  userId: string;
+  /** The version the admin was looking at, when they said. */
+  fromVersion?: unknown;
+}): Promise<DayOutcome> {
+  const { dateKey, userId } = input;
+  const scope = requireTenantScope('schedule day');
+  const { fromVersion } = versionSeen(input.fromVersion);
+
+  const outcome = await inTransaction(async (session): Promise<DayOutcome> => {
+    const { day, classes, published, version } = await standingOf(
+      dateKey,
+      session,
+    );
+    if (!published && !classes.length)
+      throw new DayError(409, 'This date is not published.', {
+        code: 'NOT_PUBLISHED',
+      });
+    if (fromVersion !== undefined && fromVersion !== version)
+      throw dayMovedOn();
+
+    const versions = await ScheduleDayVersion.find({
+      ...scope,
+      dateKey,
+      version: { $gte: day?.firstVersion ?? 1 },
+    })
+      .session(session ?? null)
+      .lean();
+    const rows = (versions as unknown as { rows: unknown[] }[]).flatMap(
+      (entry) => entry.rows.map(dayRowOf),
+    );
+    const people = await peopleOf([...rows, ...classes]);
+
+    // Cut off after this, the date is still published: sent again, it finishes.
+    await writeRows(dateKey, classes, [], people, userId, session);
+    const summary = { added: 0, changed: 0, removed: classes.length };
+    await saveVersion(
+      dateKey,
+      version + 1,
+      {
+        rows: [],
+        action: 'unpublish',
+        source: { type: 'manual' },
+        summary,
+        publishedAt: new Date(),
+        publishedBy: userId,
+      },
+      { session },
+    );
+    return {
+      changed: true,
+      version: version + 1,
+      firstPublish: false,
+      summary: { ...summary, unchanged: 0 },
+      messages: withdrawnMessages({ dateKey, rows, people }),
+    };
+  });
+  announce(dateKey, 'unpublish', userId, outcome);
+  return outcome;
 }
 
 /**
@@ -946,7 +1075,7 @@ export async function recordingEdits<T>(
           publishedAt: new Date(),
           publishedBy: userId,
         },
-        { session },
+        { session, first: !published },
       );
       done.push({
         dateKey,

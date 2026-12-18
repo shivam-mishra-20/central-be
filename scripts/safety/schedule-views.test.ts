@@ -18,6 +18,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import {
+  CONFIRMED,
   bootScheduleRouter,
   check,
   finish,
@@ -190,7 +191,9 @@ async function main() {
       baseUpdatedAt: first.updatedAt,
     });
     if (r.status !== 200) throw new Error(j(r.body));
-    r = await api.call('POST', day('/publish'), admin, {});
+    r = await api.call('POST', day('/publish'), admin, {
+      confirmed: CONFIRMED,
+    });
     if (r.status !== 200)
       throw new Error(
         `the fixture could not be published: ${j((await draft())?.issues ?? r.body)}`,

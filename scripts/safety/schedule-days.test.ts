@@ -6,11 +6,12 @@
  *   2. the first publish; the weekly timetable before and after it
  *   3. the same file again; one changed cell; a removed class; a new batch row
  *   4. publish refused: a clash, an unmatched teacher, leave, the same class twice
- *   5. versions, restore, Clear Day
+ *   5. versions, restore, Clear Day, unpublish
  *   6. single-class edits on a published day
  *   7. dates from before versions; a publish cut off half way
  *   8. what does not count as a change
- *   9. the backfill of dates from before versions
+ *   9. what the admin is asked before publishing
+ *  10. the backfill of dates from before versions
  *
  * Each sheet is a real workbook, built in memory and uploaded.
  *
@@ -21,6 +22,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import {
+  CONFIRMED,
   bootScheduleRouter,
   check,
   finish,
@@ -28,7 +30,7 @@ import {
   seedUser,
   sent,
 } from './scheduleRouteHarness'; // first
-import { memoryCollection, rowsIn, seed } from './memoryModels';
+import { emptyRows, memoryCollection, rowsIn, seed } from './memoryModels';
 import {
   BATCHES,
   ROOMS,
@@ -38,6 +40,7 @@ import {
   workbookOf,
 } from './fixtures/schedule-sheet-institute';
 import ScheduleDayVersion from '../../src/models/ScheduleDayVersion';
+import { addDays, formatDateKey, todayKey } from '../../src/utils/istDate';
 import {
   planDayBackfill,
   recordDays,
@@ -143,8 +146,16 @@ async function main() {
       { date },
     );
   const day = (path = '', date = DAY) => `/api/schedule/days/${date}${path}`;
-  const publish = (body: unknown = {}, date = DAY) =>
-    api.call('POST', day('/publish', date), admin, body);
+  const publish = (body: object = {}, date = DAY) =>
+    api.call('POST', day('/publish', date), admin, {
+      confirmed: CONFIRMED,
+      ...body,
+    });
+  const restore = (body: object, date = DAY) =>
+    api.call('POST', day('/restore', date), admin, {
+      confirmed: CONFIRMED,
+      ...body,
+    });
   const seenBy = async (user: any, date = DAY) =>
     (
       await api.call('GET', `/api/schedule/day-view?date=${date}`, user)
@@ -235,6 +246,7 @@ async function main() {
       ['POST', '/preview'],
       ['POST', '/publish'],
       ['POST', '/restore'],
+      ['POST', '/unpublish'],
     ]) {
       r = await api.call(
         method,
@@ -650,18 +662,12 @@ async function main() {
       removed: 1,
       unchanged: 3,
     });
-    r = await api.call('POST', day('/restore'), admin, { version: 9 });
+    r = await restore({ version: 9 });
     eq('a version there never was (404)', r.status, 404);
-    r = await api.call('POST', day('/restore'), admin, {
-      version: 1,
-      fromVersion: 3,
-    });
+    r = await restore({ version: 1, fromVersion: 3 });
     eq('a day that moved on since it was looked at (409)', r.status, 409);
     sent.length = 0;
-    r = await api.call('POST', day('/restore'), admin, {
-      version: 1,
-      fromVersion: 4,
-    });
+    r = await restore({ version: 1, fromVersion: 4 });
     eq(
       'is published as the next version',
       [r.status, r.body.version],
@@ -698,7 +704,7 @@ async function main() {
       [r.body[0].action, r.body[0].restoredFrom],
       ['restore', 1],
     );
-    r = await api.call('POST', day('/restore'), admin, { version: 5 });
+    r = await restore({ version: 5 });
     eq(
       'restoring what is already there changes nothing',
       [r.body.changed, r.body.version, sent.length],
@@ -723,7 +729,7 @@ async function main() {
       [r.body.cleared, r.body.version],
       [0, 6],
     );
-    r = await api.call('POST', day('/restore'), admin, { version: 5 });
+    r = await restore({ version: 5 });
     eq('a clear can be undone', [r.body.version, active().length], [7, 4]);
     told();
     const OTHER_WEDNESDAY = '2026-12-23';
@@ -953,13 +959,13 @@ async function main() {
       ['9th ICSE', '', 'Chandan sir P3', ''],
     ];
     await upload(cutSheet, CUT);
-    const model = ScheduleDayVersion as any;
-    const real = model.findOneAndUpdate;
-    model.findOneAndUpdate = () => {
+    const versionModel = ScheduleDayVersion as any;
+    const realSave = versionModel.findOneAndUpdate;
+    versionModel.findOneAndUpdate = () => {
       throw new Error('the connection was lost');
     };
     r = await publish({}, CUT);
-    model.findOneAndUpdate = real;
+    versionModel.findOneAndUpdate = realSave;
     eq(
       'is an error, and tells nobody',
       [r.status, sent.length, active(CUT).length],
@@ -984,6 +990,230 @@ async function main() {
         2,
         ['chandan', 'Class 9 ICSE', 'Class 9 Sanyam', 'govind'],
         null,
+      ],
+    );
+
+    section('Unpublishing a date');
+    const GONE = '2027-01-13'; // a Wednesday
+    const goneTop = ['13-01-2027', ...HEAD.slice(1)];
+    const sanyam = ['9th Sanyam', 'Govind sir P2', '', ''];
+    const unpublish = (body: unknown = {}, date = GONE) =>
+      api.call('POST', day('/unpublish', date), admin, body);
+    const statusOf = async (date = GONE) => {
+      const { body } = await api.call('GET', day('', date), admin);
+      return [body.status, body.publishedVersion, Boolean(body.draft)];
+    };
+    /** "Updated at", as everyone sees it. */
+    const updatedSince = async (date = GONE) =>
+      (
+        await api.call(
+          'GET',
+          `/api/schedule/day-view?date=${date}&with=day`,
+          student,
+        )
+      ).body.day.updatedAt;
+    const withdrawn = (date: string) => [
+      `Schedule withdrawn: ${date} | The schedule for ${date} was withdrawn.`,
+    ];
+    r = await unpublish();
+    eq(
+      'a date that is not published has nothing to withdraw (409)',
+      [r.status, r.body.code],
+      [409, 'NOT_PUBLISHED'],
+    );
+    await upload(
+      [goneTop, sanyam, ['9th ICSE', '', 'Chandan sir P3', '']],
+      GONE,
+    );
+    await publish({}, GONE);
+    await upload([goneTop, sanyam], GONE);
+    await publish({}, GONE);
+    check('published again, it says so', (await updatedSince()) !== null);
+    await upload([goneTop, ['9th Sanyam', '', 'Nitesh sir P4', '']], GONE);
+    told();
+    r = await unpublish({ fromVersion: 1 });
+    eq(
+      'refused when the day has changed since the admin looked (409)',
+      [r.status, r.body.code, active(GONE).length],
+      [409, 'DAY_CHANGED', 1],
+    );
+    r = await unpublish({ fromVersion: 2 });
+    eq(
+      'its classes are switched off',
+      [r.status, r.body.changed, r.body.summary.removed, active(GONE).length],
+      [200, true, 1, 0],
+    );
+    eq('the weekly timetable applies again', await seenBy(student, GONE), [
+      '15:30 Weekly Maths',
+    ]);
+    eq(
+      'everyone told about the date is told, also who a later version left out',
+      told(),
+      {
+        chandan: withdrawn('Wed 13 Jan'),
+        'Class 9 ICSE': withdrawn('Wed 13 Jan'),
+        'Class 9 Sanyam': withdrawn('Wed 13 Jan'),
+        govind: withdrawn('Wed 13 Jan'),
+      },
+    );
+    eq('marked unpublished; the waiting draft stays', await statusOf(), [
+      'unpublished',
+      3,
+      true,
+    ]);
+    eq(
+      'the list of dates says the same',
+      (
+        await api.call(
+          'GET',
+          `/api/schedule/days?from=${GONE}&to=${GONE}`,
+          admin,
+        )
+      ).body.map((d: any) => [d.status, d.publishedBy]),
+      [['unpublished', 'Office Admin']],
+    );
+    r = await unpublish();
+    eq(
+      'a second time: refused, nobody told',
+      [r.status, sent.length],
+      [409, 0],
+    );
+    await api.call('DELETE', day('/draft', GONE), admin);
+    r = await api.call('GET', day('/versions', GONE), admin);
+    eq(
+      'throwing the draft away keeps the date’s history, the unpublish in it',
+      [
+        await statusOf(),
+        r.body.map((v: any) => [v.version, v.action, v.classes]),
+      ],
+      [
+        ['unpublished', 3, false],
+        [
+          [3, 'unpublish', 0],
+          [2, 'publish', 1],
+          [1, 'publish', 2],
+        ],
+      ],
+    );
+    r = await restore({ version: 3 }, GONE);
+    eq('an unpublish is not a version to restore (404)', r.status, 404);
+    r = await api.call('POST', day('/preview', GONE), admin, { version: 2 });
+    eq(
+      'bringing a version back would be a first publish',
+      [r.body.firstPublish, r.body.publishedVersion, r.body.changed],
+      [true, 3, true],
+    );
+    await upload([goneTop, sanyam], GONE);
+    r = await publish({}, GONE);
+    eq(
+      'published again later: a first publish, numbered on from before',
+      [r.body.version, r.body.firstPublish, await updatedSince(), told()],
+      [
+        4,
+        true,
+        null,
+        {
+          'Class 9 Sanyam': [
+            'Schedule for Wed 13 Jan | 3:30 PM Maths, Govind Patel, room P2',
+          ],
+          govind: [
+            'Schedule for Wed 13 Jan | 3:30 PM Class 9 Sanyam, Maths, room P2',
+          ],
+        },
+      ],
+    );
+    eq(
+      'each class is in the list once',
+      [active(GONE).length, await seenBy(student, GONE)],
+      [1, ['15:30 Maths']],
+    );
+    await unpublish();
+    eq(
+      'withdrawn again: only those told since it came back',
+      Object.keys(told()),
+      ['Class 9 Sanyam', 'govind'],
+    );
+    r = await restore({ version: 1 }, GONE);
+    eq(
+      'an earlier version can be brought back, as a first publish',
+      [
+        r.body.version,
+        r.body.firstPublish,
+        active(GONE).length,
+        await updatedSince(),
+        Object.keys(told()).length,
+      ],
+      [6, true, 2, null, 4],
+    );
+    versionModel.findOneAndUpdate = () => {
+      throw new Error('the connection was lost');
+    };
+    r = await unpublish();
+    versionModel.findOneAndUpdate = realSave;
+    eq(
+      'cut off half way: an error, nobody told, and the date still published',
+      [r.status, sent.length, (await statusOf())[0]],
+      [500, 0, 'published'],
+    );
+    r = await unpublish();
+    eq(
+      'sent again it is finished, and everyone told',
+      [r.status, r.body.version, (await statusOf())[0], Object.keys(told())],
+      [
+        200,
+        7,
+        'unpublished',
+        ['chandan', 'Class 9 ICSE', 'Class 9 Sanyam', 'govind'],
+      ],
+    );
+    r = await api.call('POST', '/api/schedule', admin, {
+      scheduleType: 'custom',
+      date: GONE,
+      classLevel: '9',
+      batches: ['Sanyam'],
+      subject: 'Doubt class',
+      startTimeSlot: '18:30',
+      endTimeSlot: '19:30',
+    });
+    eq(
+      'a dated class added by hand publishes it again, as a first publish',
+      [r.status, await statusOf(), await updatedSince(), told()],
+      [
+        201,
+        ['published', 8, false],
+        null,
+        {
+          'Class 9 Sanyam': ['Schedule for Wed 13 Jan | 6:30 PM Doubt class'],
+        },
+      ],
+    );
+    const OLD_GONE = '2026-12-02';
+    seed('Schedule', [
+      {
+        ...old,
+        dateKey: OLD_GONE,
+        date: new Date(`${OLD_GONE}T00:00:00Z`),
+      },
+    ]);
+    r = await unpublish({}, OLD_GONE);
+    eq(
+      'a date from before versions: its classes are kept as version 1 first',
+      [
+        r.status,
+        (await api.call('GET', day('/versions', OLD_GONE), admin)).body.map(
+          (v: any) => [v.version, v.action, v.classes],
+        ),
+        active(OLD_GONE).length,
+        Object.keys(told()),
+      ],
+      [
+        200,
+        [
+          [2, 'unpublish', 0],
+          [1, 'existing', 1],
+        ],
+        0,
+        ['Class 9 Sanyam', 'govind'],
       ],
     );
 
@@ -1046,6 +1276,155 @@ async function main() {
       active(FIREBASE).map((c) => [c.source, c.subject]),
       [['photo', 'Chemistry']],
     );
+
+    section('What the admin is asked before publishing');
+    const dated = (dateKey: string) => dateKey.split('-').reverse().join('-');
+    const sheetFor = (dateKey: string, ...rows: unknown[][]) =>
+      upload([[dated(dateKey), ...HEAD.slice(1)], ...rows], dateKey);
+    const oneClass = ['9th Sanyam', 'Govind sir P2', '', ''];
+    const asked = async (dateKey: string, body: unknown = {}) =>
+      (
+        await api.call('POST', day('/preview', dateKey), admin, body)
+      ).body.confirmations.map((c: any) => c.rule);
+    const YESTERDAY = addDays(todayKey(), -1);
+    const IN_A_WEEK = addDays(todayKey(), 7);
+    const LATER = addDays(todayKey(), 8);
+    // Nothing of the sections above may be in the way, whatever today is.
+    ['Schedule', 'ScheduleDay', 'ScheduleDayVersion'].forEach(emptyRows);
+    for (const dateKey of [YESTERDAY, todayKey(), IN_A_WEEK, LATER])
+      await sheetFor(dateKey, oneClass);
+    eq(
+      'a date that is over, and one more than 7 days ahead; nothing between',
+      [
+        await asked(YESTERDAY),
+        await asked(todayKey()),
+        await asked(IN_A_WEEK),
+        await asked(LATER),
+      ],
+      [['datePast'], [], [], ['dateFarAhead']],
+    );
+    told();
+    r = await publish({ confirmed: [] }, YESTERDAY);
+    eq(
+      'unanswered it is not published (409), and the question comes back',
+      [
+        r.status,
+        r.body.code,
+        r.body.confirmations.map((c: any) => c.message),
+        active(YESTERDAY).length,
+        sent.length,
+      ],
+      [
+        409,
+        'CONFIRMATION_NEEDED',
+        [
+          `${formatDateKey(YESTERDAY, 'en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} is already over. People are still notified of what changes.`,
+        ],
+        0,
+        0,
+      ],
+    );
+    r = await publish({ confirmed: ['dateFarAhead'] }, YESTERDAY);
+    eq('the answer to another question does not count', r.status, 409);
+    r = await publish({ confirmed: ['datePast'] }, YESTERDAY);
+    eq(
+      'confirmed, it is published like any other',
+      [r.status, Object.keys(told())],
+      [200, ['Class 9 Sanyam', 'govind']],
+    );
+    r = await publish({ confirmed: undefined }, todayKey());
+    eq('today needs no answer', r.status, 200);
+    await sheetFor(YESTERDAY, oneClass);
+    eq('publishing the same again asks nothing', await asked(YESTERDAY), []);
+    r = await publish({ confirmed: [] }, YESTERDAY);
+    eq('and changes nothing', [r.status, r.body.changed], [200, false]);
+
+    await sheetFor(
+      IN_A_WEEK,
+      oneClass,
+      ['9th ICSE', 'Govind sir P2', '', ''],
+      ['10th JEE CBSE', 'Govind sir P2', '', ''],
+    );
+    r = await api.call('POST', day('/preview', IN_A_WEEK), admin);
+    eq(
+      'one teacher, one room, two classes: a warning on its rows, and a question',
+      [
+        r.body.valid,
+        Array.from(
+          new Set(
+            r.body.issues
+              .filter((i: any) => i.severity === 'warning')
+              .map((i: any) => i.rule),
+          ),
+        ),
+        r.body.confirmations,
+      ],
+      [
+        true,
+        ['combinedAcrossClasses'],
+        [
+          {
+            rule: 'combinedAcrossClasses',
+            message:
+              'Combined across classes: Class 10 JEE CBSE + Class 9 ICSE + Class 9 Sanyam, 3:30 PM with Govind Patel. They sit together.',
+          },
+        ],
+      ],
+    );
+    eq(
+      'refused until it is confirmed',
+      [
+        (await publish({ confirmed: [] }, IN_A_WEEK)).status,
+        (await publish({ confirmed: ['combinedAcrossClasses'] }, IN_A_WEEK))
+          .status,
+        active(IN_A_WEEK).length,
+      ],
+      [409, 200, 3],
+    );
+    await sheetFor(
+      IN_A_WEEK,
+      ['9th Sanyam', 'Govind sir P2', '', 'Nitesh sir P4'],
+      ['9th ICSE', 'Govind sir P2', '', ''],
+      ['10th JEE CBSE', 'Govind sir P2', '', ''],
+    );
+    eq(
+      'a combined class already published is not asked about again',
+      await asked(IN_A_WEEK),
+      [],
+    );
+    await sheetFor(IN_A_WEEK, oneClass, [
+      '10th JEE CBSE',
+      'Chandan sir P2',
+      '',
+      '',
+    ]);
+    r = await api.call('POST', day('/preview', IN_A_WEEK), admin);
+    eq(
+      'two teachers in one room is an error as before',
+      [
+        r.body.valid,
+        r.body.issues.some((i: any) => i.rule === 'roomDoubleBooking'),
+        r.body.confirmations,
+      ],
+      [false, true, []],
+    );
+
+    await sheetFor(YESTERDAY, ['9th Sanyam', 'Nitesh sir P4', '', '']);
+    await publish({}, YESTERDAY);
+    eq(
+      'restoring a version asks the same',
+      await asked(YESTERDAY, { version: 1 }),
+      ['datePast'],
+    );
+    eq(
+      'and is refused without the answer',
+      [
+        (await restore({ version: 1, confirmed: [] }, YESTERDAY)).status,
+        (await restore({ version: 1 }, YESTERDAY)).status,
+      ],
+      [409, 200],
+    );
+    told();
 
     section('The backfill');
     const legacy = (

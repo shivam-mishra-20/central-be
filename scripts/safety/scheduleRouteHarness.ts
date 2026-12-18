@@ -40,6 +40,12 @@ process.env.REDIS_ENABLED = 'false';
 process.env.TENANT_ENFORCEMENT = 'off';
 mongoose.set('bufferCommands', false);
 
+/**
+ * Yes to everything asked before a publish: the fixtures' dates are in the past
+ * or the future depending on the day the tests run (dayConfirmations.ts).
+ */
+export const CONFIRMED = ['datePast', 'dateFarAhead', 'combinedAcrossClasses'];
+
 // ── firebase-admin: refuse any use ──────────────────────────────────────────
 const firebasePath = require.resolve('firebase-admin');
 require.cache[firebasePath] = {

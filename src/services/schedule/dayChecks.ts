@@ -24,7 +24,7 @@ import {
   matchBatchName,
 } from '../batchConfigService';
 import { resolveSubject } from '../subjectService';
-import { unnamedSubject } from './dayMessages';
+import { clockTime, unnamedSubject } from './dayMessages';
 import { classKey, type DayRow } from './dayRows';
 import { coTeachersFromInput, entryBatches, roomFromInput } from './rowInput';
 import { checkEntryBatches } from './scheduleBatchResolver';
@@ -54,11 +54,6 @@ export interface DayCheck {
   /** The organization's batches by class; absent where there is no organization to ask. */
   batchRules?: Record<string, string[]>;
 }
-
-const time12 = (hhmm: string) => {
-  const [hours, minutes] = hhmm.split(':').map(Number);
-  return `${hours % 12 || 12}:${String(minutes).padStart(2, '0')} ${hours >= 12 ? 'PM' : 'AM'}`;
-};
 
 /** The same batches at the same time twice: a day can only hold one of them. */
 function sameClassTwice(
@@ -91,7 +86,7 @@ function sameClassTwice(
       field: 'startTimeSlot',
       severity: 'error' as const,
       rule: 'duplicateClass',
-      message: `${sessionLabel(session)} has more than one class at ${time12(session.startTimeSlot)}. Keep one of them.`,
+      message: `${sessionLabel(session)} has more than one class at ${clockTime(session.startTimeSlot)}. Keep one of them.`,
     }));
 }
 

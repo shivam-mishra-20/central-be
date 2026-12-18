@@ -14,7 +14,8 @@
  *
  * "Is this date published?" lives in its own functions (`publishedDayOf`,
  * `datesWithDailySchedule`). A draft under review is not in the custom rows and
- * changes nothing here.
+ * changes nothing here. A date that was unpublished has neither classes nor the
+ * status, so the weekly rows apply to it again.
  *
  * Transitional: a date with custom rows saved before days were published as
  * such has no ScheduleDay, and counts as published, so its classes do not
@@ -109,6 +110,8 @@ export interface PublishedDay {
   /** Null for classes saved before versions were kept, and not changed since. */
   version: number | null;
   publishedAt: Date | null;
+  /** Published again since it went live: what people saw first has changed. */
+  updated: boolean;
 }
 
 export interface ClassesForDate<T> {
@@ -487,13 +490,16 @@ export async function publishedDayOf(options: {
       dateKey: options.dateKey,
       status: 'published',
     })
-    .select('publishedVersion publishedAt')
+    .select('publishedVersion firstVersion publishedAt')
     .lean();
-  if (day)
+  if (day) {
+    const version = Number(day.publishedVersion) || null;
     return {
-      version: Number(day.publishedVersion) || null,
+      version,
       publishedAt: day.publishedAt instanceof Date ? day.publishedAt : null,
+      updated: version !== null && version > (Number(day.firstVersion) || 1),
     };
+  }
   // Transitional: see the header.
   const row = await scheduleModel()
     .findOne(
@@ -501,7 +507,7 @@ export async function publishedDayOf(options: {
     )
     .select('_id')
     .lean();
-  return row ? { version: null, publishedAt: null } : null;
+  return row ? { version: null, publishedAt: null, updated: false } : null;
 }
 
 /** Whether there is one. See `publishedDayOf`. */

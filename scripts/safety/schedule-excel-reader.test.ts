@@ -606,9 +606,17 @@ function combinedAndClashes() {
     'info combinedClass',
   ]);
   eq(
-    'whichever classes they are',
+    'of two classes: combined too, and worth confirming',
     between({}, { classLevel: '10', batch: 'Sanyam' }),
-    ['info combinedClass'],
+    ['warning combinedAcrossClasses'],
+  );
+  eq(
+    'two teachers, or two rooms, stay a clash across classes',
+    [
+      between({}, { ...govind, classLevel: '10' }),
+      between({}, { roomNumber: 3, classLevel: '10' }),
+    ],
+    [['error roomDoubleBooking'], ['error teacherDoubleBooking']],
   );
   eq('two teachers in one room: a clash', between({}, govind), [
     'error roomDoubleBooking',
@@ -647,7 +655,7 @@ function combinedAndClashes() {
       { ...nobody, ...cell, roomNumber: null },
       { ...nobody, ...cell, roomNumber: null, classLevel: '10' },
     ),
-    ['info combinedClass'],
+    ['warning combinedAcrossClasses'],
   );
   eq(
     'until they are given different rooms',

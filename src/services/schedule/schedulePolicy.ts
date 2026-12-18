@@ -53,6 +53,13 @@ export interface SchedulePolicy {
   /** A combined class, said on each of its rows. */
   combinedClass: RuleSeverity;
 
+  /**
+   * A combined class whose batches are of different classes (9 and 10 ICSE).
+   * It happens, but it is also what one wrong cell looks like, so the admin is
+   * asked to confirm it (dayConfirmations.ts).
+   */
+  combinedAcrossClasses: RuleSeverity;
+
   /** Two different teachers in one room at overlapping times. */
   roomDoubleBooking: RuleSeverity;
 
@@ -101,6 +108,7 @@ export const schedulePolicy: SchedulePolicy = {
   combinedSessionRequiresSameRoom: bool(process.env.SCHEDULE_COMBINED_REQUIRES_SAME_ROOM, true),
 
   combinedClass: 'info',
+  combinedAcrossClasses: 'warning',
   roomDoubleBooking: bool(process.env.SCHEDULE_BLOCK_ROOM_DOUBLE_BOOKING, true) ? 'error' : 'off',
   roomSharedWithoutTeacher: bool(
     process.env.SCHEDULE_BLOCK_ROOM_DOUBLE_BOOKING,

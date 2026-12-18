@@ -21,6 +21,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import {
+  CONFIRMED,
   bootScheduleRouter,
   check,
   finish,
@@ -425,7 +426,9 @@ async function main() {
         replace: true,
       });
     const publish = () =>
-      api.call('POST', `/api/schedule/days/${SHEET_DATE}/publish`, admin);
+      api.call('POST', `/api/schedule/days/${SHEET_DATE}/publish`, admin, {
+        confirmed: CONFIRMED,
+      });
     const rules = (body: any) =>
       body.issues.map((i: any) => `${i.severity} ${i.rule}`);
     await save(day.entries);

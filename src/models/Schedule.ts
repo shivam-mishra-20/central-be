@@ -138,18 +138,17 @@ scheduleSchema.pre('validate', function (next) {
  * do not pass through here and must set both: see `customDateFields()`.
  */
 scheduleSchema.pre('validate', function (next) {
-  const doc = this as any;
-  if (doc.scheduleType !== 'custom') {
-    if (doc.dateKey) doc.dateKey = undefined;
+  if (this.scheduleType !== 'custom') {
+    if (this.dateKey) this.dateKey = undefined;
     return next();
   }
-  const keyChanged = doc.isNew || doc.isModified('dateKey');
-  const dateChanged = doc.isNew || doc.isModified('date');
-  if (doc.dateKey && keyChanged && isDateKey(doc.dateKey)) {
-    doc.date = dateKeyToUtcMidnight(doc.dateKey);
-  } else if (doc.date && (dateChanged || !doc.dateKey)) {
-    const key = parseDateInput(doc.date);
-    if (key) doc.dateKey = key;
+  const keyChanged = this.isNew || this.isModified('dateKey');
+  const dateChanged = this.isNew || this.isModified('date');
+  if (this.dateKey && keyChanged && isDateKey(this.dateKey)) {
+    this.date = dateKeyToUtcMidnight(this.dateKey);
+  } else if (this.date && (dateChanged || !this.dateKey)) {
+    const key = parseDateInput(this.date);
+    if (key) this.dateKey = key;
   }
   next();
 });

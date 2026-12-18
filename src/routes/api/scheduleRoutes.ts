@@ -32,6 +32,7 @@ import {
 } from '../../services/subjectService';
 import { AliasError, normalizeLabel } from '../../utils/labels';
 import { BatchNameTaken, studentsInBatch, updateBatch } from '../../services/batchLifecycle';
+import { mergedAwayBatch, normalizeBatchLabel } from '../../services/batchMergePlan';
 import { cacheService } from '../../config/redis';
 import { serviceRealm } from '../../core/realm/realm';
 import { logAudit } from '../../utils/logger';
@@ -49,6 +50,7 @@ import {
   isBlank,
   roomFromInput,
 } from '../../services/schedule/rowInput';
+import { unconfirmed, type Confirmation } from '../../services/schedule/dayConfirmations';
 import { clearDay, recordingEdits, saveDraft } from '../../services/schedule/scheduleDays';
 import { teachersOnLeave } from '../../services/schedule/teacherIdentity';
 import { tenantScope } from '../../core/tenancy';
@@ -433,7 +435,11 @@ interface ScheduleConflictInput {
 
 type ScheduleConflictResult =
   | { ok: true }
-  | { ok: false; status: number; body: { error: string; leaveDetails?: any } };
+  | {
+      ok: false;
+      status: number;
+      body: { error: string; leaveDetails?: any; code?: string; confirmations?: Confirmation[] };
+    };
 
 /** Slot end time, from the row itself or the organization's slot table. */
 function resolveEndTimeSlot(slots: TimeSlot[], startTimeSlot: string, explicitEnd?: string): string {
@@ -473,7 +479,8 @@ const CONFLICT_CANDIDATE_FIELDS =
  */
 async function checkScheduleConflict(
   input: ScheduleConflictInput,
-  opts: { excludeId?: string } = {}
+  /** `confirmed`: the questions the admin has answered yes to (dayConfirmations.ts). */
+  opts: { excludeId?: string; confirmed?: unknown } = {}
 ): Promise<ScheduleConflictResult> {
   const policy = getSchedulePolicy();
 
@@ -524,9 +531,10 @@ async function checkScheduleConflict(
   };
 
   // This screen has no review step to show a warning on, so a possible clash
-  // stops the save here too. Only 'info' (a combined class) passes.
-  const blocking = findSessionConflicts(candidate, existingDocs.map((doc) => docToSession(slots, doc)), policy)
-    .find((i) => i.severity !== 'info');
+  // stops the save here too. A combined class passes ('info'), one across
+  // classes once the admin has confirmed it.
+  const found = findSessionConflicts(candidate, existingDocs.map((doc) => docToSession(slots, doc)), policy);
+  const blocking = found.find((i) => i.severity !== 'info' && i.rule !== 'combinedAcrossClasses');
   if (blocking) {
     return { ok: false, status: 400, body: { error: blocking.message } };
   }
@@ -558,6 +566,22 @@ async function checkScheduleConflict(
     }
   }
 
+  // Asked last: only about a class that can be saved.
+  const across = found.filter((i) => i.severity !== 'info');
+  const open = unconfirmed(
+    across.length
+      ? [{ rule: 'combinedAcrossClasses', message: across.map((i) => i.message).join(' ') }]
+      : [],
+    opts.confirmed,
+  );
+  if (open.length) {
+    return {
+      ok: false,
+      status: 409,
+      body: { error: `Confirm this first: ${open[0].message}`, code: 'CONFIRMATION_NEEDED', confirmations: open },
+    };
+  }
+
   return { ok: true };
 }
 
@@ -578,6 +602,18 @@ function batchFields(body: unknown): Record<string, unknown> {
   if (typeof input.isDefault === 'boolean') out.isDefault = input.isDefault;
   if (typeof input.description === 'string') out.description = input.description;
   return out;
+}
+
+/**
+ * The refusal for a batch name the existing system merges away ("Advanced",
+ * "Basic"), or null. Only where batches are the existing system's own: the
+ * /api service, or a request with no organization. Batches already called so
+ * are left to scripts/merge-advanced-basic-batches.ts.
+ */
+function mergedAwayRefusal(name: unknown): { error: string; code: string } | null {
+  if (serviceRealm() !== 'existing' && currentOrgId()) return null;
+  const instead = mergedAwayBatch(name);
+  return instead ? { error: `Use the existing ${instead} batch.`, code: 'MERGED_BATCH_NAME' } : null;
 }
 
 /** A batch name already used by this organization (unique per organization). */
@@ -616,6 +652,8 @@ router.post('/batches', authMiddleware, async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Batch name and valid class levels are required' });
     }
     
+    const merged = mergedAwayRefusal(req.body.name);
+    if (merged) return res.status(400).json(merged);
     await assertBatchNameIsNoAlias(req.body.name);
     const batch = new Batch({
       ...batchFields(req.body),
@@ -650,8 +688,17 @@ router.put('/batches/:id', authMiddleware, async (req: Request, res: Response) =
       updatePayload.classLevels = normalizedClassLevels;
     }
 
-      if (updatePayload.name)
+      if (updatePayload.name) {
+        // Renaming a batch to "Advanced" makes one as surely as creating it.
+        // An existing "Advanced" batch keeps its name until the merge script runs.
+        const merged = mergedAwayRefusal(updatePayload.name);
+        if (merged) {
+          const current = await Batch.findOne({ _id: req.params.id, ...tenantScope() }).select('name').lean();
+          if (normalizeBatchLabel(String(current?.name ?? '')) !== normalizeBatchLabel(String(updatePayload.name)))
+            return res.status(400).json(merged);
+        }
         await assertBatchNameIsNoAlias(updatePayload.name, req.params.id);
+      }
 
     if (serviceRealm() === 'platform') {
       if (updatePayload.name === '') return res.status(400).json({ error: 'Batch name is required' });
@@ -1554,6 +1601,7 @@ router.post('/', authMiddleware, requireTimetableEditor, invalidateCacheOn(['sch
         teacherId,
         batches: rawBatches,
         coTeachers: rawCoTeachers,
+        confirmed,
         ...scheduleData
       } = req.body;
     delete scheduleData.selectedStudents; // the form's name for `students`, never a field
@@ -1622,7 +1670,7 @@ router.post('/', authMiddleware, requireTimetableEditor, invalidateCacheOn(['sch
       classLevel: scheduleData.classLevel,
       batch: primaryBatch,
       batches: normalizedBatches,
-    });
+    }, { confirmed });
     if (conflictResult.ok === false) {
       return res.status(conflictResult.status).json(conflictResult.body);
     }
@@ -1667,7 +1715,7 @@ router.post('/', authMiddleware, requireTimetableEditor, invalidateCacheOn(['sch
 
       for (const doc of futureCustomDocs) {
         const blocking = findSessionConflicts(candidate, [docToSession(slots, doc)]).find(
-          (i) => i.severity !== 'info'
+          (i) => i.severity !== 'info' && i.rule !== 'combinedAcrossClasses'
         );
         if (blocking) {
           const d = formatDateKey(customRowDateKey(doc) as string);
@@ -1737,6 +1785,7 @@ router.put('/:scheduleId', authMiddleware, requireTimetableEditor, invalidateCac
         teacherId,
         batches: rawBatches,
         coTeachers: rawCoTeachers,
+        confirmed,
         ...updateData
       } = req.body;
     delete updateData.selectedStudents; // the form's name for `students`, never a field
@@ -1866,7 +1915,7 @@ router.put('/:scheduleId', authMiddleware, requireTimetableEditor, invalidateCac
         batch: effectiveBatch,
         batches: effectiveBatches,
       },
-      { excludeId: req.params.scheduleId }
+      { excludeId: req.params.scheduleId, confirmed }
     );
     if (conflictResult.ok === false) {
       return res.status(conflictResult.status).json(conflictResult.body);
