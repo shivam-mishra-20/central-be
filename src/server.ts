@@ -258,6 +258,10 @@ connectDB().then(async () => {
     const { TeacherEodReminderCron } = require('./services/TeacherEodReminderCron');
     TeacherEodReminderCron.init();
 
+    // Paper-checking reminders (24 h, 3 h) and overdue notices for offline tests
+    const { OfflineCheckingReminderCron } = require('./services/OfflineCheckingReminderCron');
+    OfflineCheckingReminderCron.init();
+
     // Subscriptions belong to organizations: the platform runtime only.
     const { SubscriptionLifecycleCron } = require('./services/SubscriptionLifecycleCron');
     if (SubscriptionLifecycleCron.shouldRun()) SubscriptionLifecycleCron.init();
