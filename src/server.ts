@@ -254,6 +254,10 @@ connectDB().then(async () => {
     const { AttendanceCron } = require('./services/AttendanceCron');
     AttendanceCron.init();
 
+    // Daily teacher attendance: fetch at 4:00 PM, notify at 4:30 PM (IST, from the settings)
+    const { TeacherAttendanceCron } = require('./services/TeacherAttendanceCron');
+    TeacherAttendanceCron.init();
+
     // Initialize daily 8 PM IST reminder for teacher EOD work reports
     const { TeacherEodReminderCron } = require('./services/TeacherEodReminderCron');
     TeacherEodReminderCron.init();

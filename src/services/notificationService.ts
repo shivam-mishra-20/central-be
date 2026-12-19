@@ -1,4 +1,4 @@
-import Notification from '../models/Notification';
+import Notification, { type NotificationPriority } from '../models/Notification';
 import User from '../models/User';
 import SocketService from './SocketService';
 import { pushNotifications } from './pushDelivery';
@@ -19,6 +19,7 @@ function emitRealtimeNotification(userId: unknown, doc: any): void {
       title: doc.title,
       message: doc.message,
       data: doc.data ?? {},
+      priority: doc.priority,
       read: false,
       createdAt: doc.createdAt ? new Date(doc.createdAt).toISOString() : new Date().toISOString(),
     });
@@ -294,6 +295,8 @@ export async function createAndSendNotification(payload: {
   body: string;
   type?: string;
   data?: any;
+  /** 'high' is shown in red in the inbox. */
+  priority?: NotificationPriority;
 }) {
   try {
     const { userId, title, body, data, type } = payload;
@@ -320,7 +323,7 @@ export async function createAndSendNotification(payload: {
       title,
       message: body,
       data: normalizedData,
-      priority: 'medium',
+      priority: payload.priority ?? 'medium',
       read: false,
     });
 

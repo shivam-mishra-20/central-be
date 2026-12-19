@@ -34,6 +34,15 @@ export const ATTENDANCE_SYNC_NOTICE = {
   },
 } as const;
 
+/**
+ * Whom a finished sync is announced to. Not teachers on four punches a day:
+ * they get one notification about their own day instead (attendance/dailyRun.ts).
+ */
+export function syncNoticeRecipients(result: { updatedUserIds: string[]; fourPunchUserIds?: string[] }): string[] {
+  const fourPunch = new Set(result.fourPunchUserIds ?? []);
+  return result.updatedUserIds.filter((id) => !fourPunch.has(id));
+}
+
 export async function notifyAttendanceSynced(userIds: string[]): Promise<void> {
   if (!userIds.length) return;
   await broadcastNotification(userIds, {
@@ -145,13 +154,14 @@ export class AttendanceCron {
 
       // Send push notifications to users whose attendance was updated
       let notified = 0;
-      if (result.updatedUserIds.length > 0) {
+      const recipients = syncNoticeRecipients(result);
+      if (recipients.length > 0) {
         try {
-          console.log(`[AttendanceCron] Sending notifications to ${result.updatedUserIds.length} users...`);
+          console.log(`[AttendanceCron] Sending notifications to ${recipients.length} users...`);
           
-          await notifyAttendanceSynced(result.updatedUserIds);
+          await notifyAttendanceSynced(recipients);
           
-          notified = result.updatedUserIds.length;
+          notified = recipients.length;
           console.log(`[AttendanceCron] Successfully notified ${notified} users`);
         } catch (notifError: any) {
           console.error('[AttendanceCron] Error sending notifications:', notifError.message);
@@ -199,11 +209,12 @@ export class AttendanceCron {
 
       // Send notifications for manual sync too
       let notified = 0;
-      if (result.updatedUserIds.length > 0) {
+      const recipients = syncNoticeRecipients(result);
+      if (recipients.length > 0) {
         try {
-          await notifyAttendanceSynced(result.updatedUserIds);
+          await notifyAttendanceSynced(recipients);
           
-          notified = result.updatedUserIds.length;
+          notified = recipients.length;
         } catch (notifError: any) {
           console.error('[AttendanceCron] Error sending notifications:', notifError.message);
         }

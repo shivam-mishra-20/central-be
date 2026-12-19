@@ -33,6 +33,7 @@ import adminRoutes from './routes/api/adminRoutes';
 import importRoutes from './routes/api/importRoutes';
 import courseRoutes from './routes/api/courseRoutes';
 import attendanceRoutes from './routes/api/attendanceRoutes';
+import attendancePunchRoutes from './routes/api/attendancePunchRoutes';
 import materialRoutes from './routes/api/materialRoutes';
 import announcementRoutes from './routes/api/announcementRoutes';
 import scheduleRoutes from './routes/api/scheduleRoutes';
@@ -459,6 +460,8 @@ app.use('/api', importRoutes);
 app.use('/api/automation', automationRoutes); // EPUB extraction automation
 // New routes for enhanced student app
 app.use('/api/courses', courseRoutes);
+// Teachers on four punches a day (in, lunch start, lunch end, out)
+app.use('/api/attendance/punches', attendancePunchRoutes);
 app.use('/api/attendance', attendanceRoutes);
 app.use('/api/materials', materialRoutes);
 app.use('/api/announcements', announcementRoutes);
