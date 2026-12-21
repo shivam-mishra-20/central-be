@@ -21,6 +21,17 @@ import {
   setTestQuestionSourceCtrl,
   setTestVisibilityCtrl,
 } from '../../controllers/scholarshipController';
+import {
+  checkPoolCtrl,
+  createPaperCtrl,
+  listPapersCtrl,
+  offerSharedCtrl,
+  questionDetailCtrl,
+  questionSourcesCtrl,
+  saveOfferCtrl,
+  searchQuestionsCtrl,
+  testResultsCtrl,
+} from '../../controllers/agatAdminController';
 import { authMiddleware, optionalAuthMiddleware } from '../../middlewares/authMiddleware';
 import { requireStaffPermission } from '../../middlewares/requirePermission';
 import { agtsRegisterLimiter } from '../../middlewares/rateLimiter';
@@ -71,5 +82,22 @@ router.delete('/tests/:testId', authMiddleware, requireStaffPermission('exams.de
 router.get('/tests/:testId/share-link', authMiddleware, requireStaffPermission('exams.create'), getShareLinkCtrl);
 // The preview returns the answer key.
 router.get('/tests/:testId/preview', authMiddleware, requireStaffPermission('exams.create'), getTestPreviewCtrl);
+
+// ── The redesigned AGAT builder (2026-12-21) ────────────────────────────────
+// Papers that pick their questions from any bank, class collection and board,
+// and the results screen where an admin approves a scholarship and admission
+// details and sends them on WhatsApp (services/agat).
+//
+// Building papers reads answer keys: `exams.create`. Results and offers are
+// candidate data (names, phone numbers): `enquiries.manage`, as above.
+router.get('/papers', authMiddleware, requireStaffPermission('exams.create'), listPapersCtrl);
+router.post('/papers', authMiddleware, requireStaffPermission('exams.create'), createPaperCtrl);
+router.get('/question-sources', authMiddleware, requireStaffPermission('exams.create'), questionSourcesCtrl);
+router.get('/questions', authMiddleware, requireStaffPermission('exams.create'), searchQuestionsCtrl);
+router.get('/questions/:bank/:classLevel/:id', authMiddleware, requireStaffPermission('exams.create'), questionDetailCtrl);
+router.post('/question-pool/check', authMiddleware, requireStaffPermission('exams.create'), checkPoolCtrl);
+router.get('/tests/:testId/results', ...candidates, testResultsCtrl);
+router.put('/results/:attemptId/offer', ...candidates, saveOfferCtrl);
+router.post('/results/:attemptId/offer/shared', ...candidates, offerSharedCtrl);
 
 export default router;

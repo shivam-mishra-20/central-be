@@ -47,6 +47,38 @@ export interface IScholarshipAttempt extends Document {
   subjectQuestions: Record<string, string[]>; // Questions per subject
   /** Bank `questions` came from; absent = the main database's class_N bank. */
   questionSource?: 'legacy' | 'pipeline';
+  /**
+   * Where each question came from, on attempts of a redesigned paper (which
+   * can mix banks and class collections). When present it decides; absent =
+   * `questionSource` and the attempt's own class, as before.
+   */
+  questionRefs?: Array<{ id: string; bank: 'legacy' | 'pipeline'; classLevel: number }>;
+  /** The scholarship and admission details an admin approved for this result. */
+  scholarshipOffer?: {
+    status: 'draft' | 'approved';
+    scholarshipPercent?: number;
+    scholarshipAmount?: number | null;
+    tuitionFee?: number | null;
+    admissionClass?: number | null;
+    stream?: string;
+    batch?: string;
+    session?: string;
+    classStartDate?: string;
+    classTimings?: string;
+    validUntil?: string;
+    familyNote?: string;
+    staffNote?: string;
+    updatedBy?: string;
+    updatedByName?: string;
+    updatedAt?: Date;
+    approvedBy?: string;
+    approvedByName?: string;
+    approvedAt?: Date | null;
+    sharedAt?: Date | null;
+    sharedBy?: string;
+    sharedByName?: string;
+    shareCount?: number;
+  };
 
   // ── AGTS (Abhigyan Gurukul Test Series) ──────────────────────────────────
   // This collection is the test engine's attempt store and keeps its original
@@ -124,6 +156,50 @@ const ScholarshipAttemptSchema = new Schema(
     // Absent on every attempt made before the pipeline bank = the main
     // database's class_N bank.
     questionSource: { type: String, enum: ['legacy', 'pipeline'], required: false },
+    questionRefs: {
+      type: [
+        new Schema(
+          {
+            id: { type: String, required: true },
+            bank: { type: String, enum: ['legacy', 'pipeline'], required: true },
+            classLevel: { type: Number, required: true, min: 1, max: 12 },
+          },
+          { _id: false }
+        ),
+      ],
+      default: undefined,
+    },
+    scholarshipOffer: {
+      type: new Schema(
+        {
+          status: { type: String, enum: ['draft', 'approved'], default: 'draft' },
+          scholarshipPercent: { type: Number, default: 0 },
+          scholarshipAmount: { type: Number, default: null },
+          tuitionFee: { type: Number, default: null },
+          admissionClass: { type: Number, default: null },
+          stream: { type: String, default: '' },
+          batch: { type: String, default: '' },
+          session: { type: String, default: '' },
+          classStartDate: { type: String, default: '' },
+          classTimings: { type: String, default: '' },
+          validUntil: { type: String, default: '' },
+          familyNote: { type: String, default: '' },
+          staffNote: { type: String, default: '' },
+          updatedBy: { type: String, default: '' },
+          updatedByName: { type: String, default: '' },
+          updatedAt: { type: Date, default: null },
+          approvedBy: { type: String, default: '' },
+          approvedByName: { type: String, default: '' },
+          approvedAt: { type: Date, default: null },
+          sharedAt: { type: Date, default: null },
+          sharedBy: { type: String, default: '' },
+          sharedByName: { type: String, default: '' },
+          shareCount: { type: Number, default: 0 },
+        },
+        { _id: false }
+      ),
+      default: undefined,
+    },
 
     program: { type: String, enum: ['agts', 'scholarship'], index: true },
     leadId: { type: Schema.Types.ObjectId, ref: 'Lead', index: true },

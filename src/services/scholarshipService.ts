@@ -17,6 +17,18 @@ import {
   paperCandidates,
   pipelineBankEnabled,
 } from './questionBank/pipelineBank';
+import {
+  PaperValidationError,
+  isMixedPaper,
+  isPaperEligibleQuestion,
+  mixedQuestionCount,
+  mixedSubjects,
+  paperModeOf,
+  parsePaperDraft,
+  subjectDisplay,
+  type QuestionRef,
+} from './agat/paperRules';
+import { drawMixedPaper, findQuestionsByRefs, mixedPaperShortfalls, refsOf } from './agat/questionPool';
 
 /**
  * The question bank this engine draws from. Questions were tagged
@@ -444,6 +456,8 @@ export async function createScholarshipAttempt(
   let scholarshipTestName = '';
   let scholarshipShareLink = '';
   let questionSource: QuestionSource = 'legacy';
+  // A redesigned paper (agat/paperRules) draws its own questions.
+  let mixedTest: any = null;
 
   let resolvedClassLevel: number | undefined =
     classLevel !== undefined && classLevel !== null ? Number(classLevel) : undefined;
@@ -475,18 +489,22 @@ export async function createScholarshipAttempt(
       throw new Error(`Class ${resolvedClassLevel} is not eligible for this test`);
     }
 
-    const normalizedSubjects = normalizeSubjects(test.subjects || []);
-    if (normalizedSubjects.length === 0) {
-      throw new Error('Selected test has no valid subjects configured');
-    }
+    if (isMixedPaper(test)) {
+      mixedTest = test;
+    } else {
+      const normalizedSubjects = normalizeSubjects(test.subjects || []);
+      if (normalizedSubjects.length === 0) {
+        throw new Error('Selected test has no valid subjects configured');
+      }
 
-    subjects = normalizedSubjects;
-    questionsPerSubject = test.questionsPerSubject || 15;
+      subjects = normalizedSubjects;
+      questionsPerSubject = test.questionsPerSubject || 15;
+      questionSource = questionSourceOf(test);
+    }
     durationMins = test.durationMins || 60;
     scholarshipTestId = test._id.toString();
     scholarshipTestName = test.testName || '';
     scholarshipShareLink = test.shareLink || '';
-    questionSource = questionSourceOf(test);
 
     // Enforce: one attempt per phone per test.
     const existing = await ScholarshipAttempt.findOne({
@@ -529,12 +547,21 @@ export async function createScholarshipAttempt(
 
   const ClassQuestionModel = getClassQuestionModel(`Class ${resolvedClassLevel}`);
 
-  const subjectQuestions: Record<string, string[]> = {};
-  const allQuestionIds: string[] = [];
+  let subjectQuestions: Record<string, string[]> = {};
+  let allQuestionIds: string[] = [];
   const usedQuestionIds = new Set<string>();
+  let questionRefs: QuestionRef[] | undefined;
+
+  if (mixedTest) {
+    // Its own draw (fixed or random), already in the order the candidate sees.
+    const drawn = await drawMixedPaper(mixedTest, resolvedClassLevel);
+    questionRefs = drawn.refs;
+    allQuestionIds = drawn.refs.map((r) => r.id);
+    subjectQuestions = drawn.subjectQuestions;
+  }
 
   // Pipeline papers: chapter-spread random pick from the whole eligible pool.
-  for (const subject of questionSource === 'pipeline' ? subjects : []) {
+  for (const subject of !mixedTest && questionSource === 'pipeline' ? subjects : []) {
     const pool = await paperCandidates(resolvedClassLevel, pipelineSubjectPool(subject, resolvedClassLevel));
     const picked = stratifiedPick(pool, questionsPerSubject, usedQuestionIds);
     if (picked.length < questionsPerSubject) {
@@ -550,7 +577,7 @@ export async function createScholarshipAttempt(
   }
 
   // Main-database papers: the original selection, unchanged.
-  for (const subject of questionSource === 'pipeline' ? [] : subjects) {
+  for (const subject of mixedTest || questionSource === 'pipeline' ? [] : subjects) {
     const subjectPool = expandSubjectAliases(subject);
     const questions = await ClassQuestionModel.find({
       subject: { $in: subjectPool },
@@ -582,8 +609,9 @@ export async function createScholarshipAttempt(
     allQuestionIds.push(...questionIds);
   }
 
-  // Shuffle final question order for the actual attempt.
-  shuffleInPlace(allQuestionIds);
+  // Shuffle final question order for the actual attempt (a redesigned paper
+  // has already applied its own shuffle setting, and its refs follow its ids).
+  if (!mixedTest) shuffleInPlace(allQuestionIds);
 
   try {
     const attemptAccessKey = generateAttemptAccessKey();
@@ -600,7 +628,8 @@ export async function createScholarshipAttempt(
       durationMins,
       questions: allQuestionIds,
       subjectQuestions,
-      ...(questionSource === 'pipeline' ? { questionSource } : {}),
+      ...(!mixedTest && questionSource === 'pipeline' ? { questionSource } : {}),
+      ...(questionRefs ? { questionRefs } : {}),
       status: 'in-progress',
       ...(extras.program ? { program: extras.program } : {}),
       ...(extras.leadId ? { leadId: extras.leadId } : {}),
@@ -642,13 +671,37 @@ export async function createScholarshipAttempt(
  * The server's answer key for an attempt's paper, in the order the candidate
  * saw it. Shared by grading and by the AGTS report so both read one key.
  */
-export async function loadAttemptPaper(attempt: { classLevel: number; questions: string[]; questionSource?: string }) {
-  const ClassQuestionModel = getClassQuestionModel(`Class ${attempt.classLevel}`);
+/**
+ * Questions of an attempt's paper by id, from wherever each was drawn: the
+ * attempt's `questionRefs` when it has them (a redesigned paper can mix banks
+ * and class collections), else its one bank in its own class collection.
+ * Unordered; unknown ids are absent.
+ */
+export async function questionsForAttempt(
+  attempt: { classLevel: number; questionSource?: string; questionRefs?: unknown },
+  ids: string[],
+  select?: string,
+): Promise<any[]> {
+  const refs = refsOf(attempt);
+  if (refs.length) {
+    const wanted = new Set((ids || []).map(String));
+    const found = await findQuestionsByRefs(refs.filter((r) => wanted.has(r.id)), select);
+    return [...found.values()];
+  }
+  const valid = (ids || []).map(String).filter((id) => Types.ObjectId.isValid(id));
+  if (questionSourceOf(attempt) === 'pipeline') {
+    return findPipelineQuestionsByIds(attempt.classLevel, valid, select ? { select } : {});
+  }
+  const query = getClassQuestionModel(`Class ${attempt.classLevel}`).find({
+    _id: { $in: valid.map((id) => new Types.ObjectId(id)) },
+  });
+  if (select) query.select(select);
+  return query.lean();
+}
+
+export async function loadAttemptPaper(attempt: { classLevel: number; questions: string[]; questionSource?: string; questionRefs?: unknown }) {
   const ids = (attempt.questions || []).filter((id) => Types.ObjectId.isValid(String(id)));
-  const docs =
-    questionSourceOf(attempt) === 'pipeline'
-      ? await findPipelineQuestionsByIds(attempt.classLevel, ids)
-      : await ClassQuestionModel.find({ _id: { $in: ids.map((id) => new Types.ObjectId(id)) } }).lean();
+  const docs = await questionsForAttempt(attempt, ids);
   const byId = new Map(docs.map((q: any) => [String(q._id), q]));
   const ordered = ids.map((id) => byId.get(String(id))).filter(Boolean) as any[];
   const keys: QuestionKey[] = ordered.map((q: any) => ({
@@ -776,11 +829,7 @@ async function assertAnswerBelongsToPaper(attempt: any, answer: NormalizedAnswer
     throw new Error('Question is not part of this attempt');
   }
   if (answer.chosenOptionId && Types.ObjectId.isValid(answer.chosenOptionId)) {
-    const ClassQuestionModel = getClassQuestionModel(`Class ${attempt.classLevel}`);
-    const q: any =
-      questionSourceOf(attempt) === 'pipeline'
-        ? (await findPipelineQuestionsByIds(attempt.classLevel, [answer.questionId], { select: 'options type' }))[0]
-        : await ClassQuestionModel.findById(answer.questionId).select('options._id type').lean();
+    const [q]: any[] = await questionsForAttempt(attempt, [answer.questionId], 'options type');
     const optionIds = new Set((q?.options || []).map((o: any) => String(o._id)));
     if (optionIds.size > 0 && !optionIds.has(String(answer.chosenOptionId))) {
       throw new Error('Option is not part of this question');
@@ -1055,17 +1104,13 @@ export async function getScholarshipAttemptReview(attemptId: string) {
     throw new Error('Attempt not found');
   }
 
-  const ClassQuestionModel = getClassQuestionModel(`Class ${attempt.classLevel}`);
-  const questions =
-    questionSourceOf(attempt) === 'pipeline'
-      ? await findPipelineQuestionsByIds(attempt.classLevel, attempt.questions, {
-          select: '_id text type options subject chapter topic marks difficulty correctAnswerText diagramUrl',
-        })
-      : await ClassQuestionModel.find({
-          _id: { $in: attempt.questions.map((id) => new Types.ObjectId(id)) },
-        })
-          .select('_id text type options subject chapter topic marks difficulty correctAnswerText')
-          .lean();
+  const questions = await questionsForAttempt(
+    attempt as any,
+    attempt.questions,
+    refsOf(attempt).length || questionSourceOf(attempt) === 'pipeline'
+      ? '_id text type options subject chapter topic marks difficulty correctAnswerText diagramUrl diagram'
+      : '_id text type options subject chapter topic marks difficulty correctAnswerText',
+  );
 
   const questionMap = new Map(questions.map((q: any) => [q._id.toString(), q]));
   const answerMap = new Map(attempt.answers.map((a: any) => [a.questionId, a]));
@@ -1104,7 +1149,7 @@ export async function getScholarshipAttemptReview(attemptId: string) {
         awardedMarks,
         isCorrect,
         correctAnswerText: q.correctAnswerText || (correctOption?.text || ''),
-        ...(q.diagramUrl ? { diagramUrl: q.diagramUrl } : {}),
+        ...(q.diagram?.url || q.diagramUrl ? { diagramUrl: q.diagram?.url || q.diagramUrl } : {}),
         correctOptionId: correctOption?._id ? String(correctOption._id) : '',
         selectedOptionId: ans?.chosenOptionId ? String(ans.chosenOptionId) : '',
         selectedOptionText: selectedOption?.text || '',
@@ -1160,15 +1205,7 @@ export async function updateScholarshipAttemptReview(
 
   const markUpdates = Array.isArray(payload?.questionMarks) ? payload.questionMarks : [];
 
-  const ClassQuestionModel = getClassQuestionModel(`Class ${attempt.classLevel}`);
-  const questions =
-    questionSourceOf(attempt) === 'pipeline'
-      ? await findPipelineQuestionsByIds(attempt.classLevel, attempt.questions, { select: '_id marks' })
-      : await ClassQuestionModel.find({
-          _id: { $in: attempt.questions.map((id) => new Types.ObjectId(id)) },
-        })
-          .select('_id marks')
-          .lean();
+  const questions = await questionsForAttempt(attempt as any, attempt.questions, '_id marks');
 
   const maxMarksByQuestionId = new Map(
     questions.map((q: any) => [String(q._id), Number(q?.marks || 1)])
@@ -1279,6 +1316,73 @@ export async function createScholarshipTest(testData: any) {
 }
 
 /**
+ * Create a paper from the redesigned builder (agat/paperRules): questions
+ * picked by the admin from any bank, class collection and board, or a random
+ * draw per candidate from a pool. The questions are read back from the banks
+ * here — the browser's word for a question's subject or eligibility is never
+ * taken — and a paper the banks cannot fill is refused before it is saved.
+ */
+export async function createMixedPaper(body: unknown, actor: { id?: string; name?: string } = {}) {
+  const parsed = parsePaperDraft(body, { pipelineEnabled: pipelineBankEnabled() });
+
+  let fixedQuestions: Array<{ id: string; bank: QuestionSource; classLevel: number; subject: string }> | undefined;
+  if (parsed.paperMode === 'fixed') {
+    const found = await findQuestionsByRefs(parsed.questions, '_id type options isActive subject');
+    const unusable = parsed.questions.filter((q) => !isPaperEligibleQuestion(found.get(q.id)));
+    if (unusable.length) {
+      throw new PaperValidationError({
+        questions:
+          `${unusable.length} of the picked questions can no longer be used (removed from the bank, or not a ` +
+          'single-answer multiple-choice question). Remove them and try again.',
+      });
+    }
+    fixedQuestions = parsed.questions.map((q) => ({
+      ...q,
+      subject: subjectDisplay(found.get(q.id)?.subject) || 'General',
+    }));
+  }
+
+  const draft: any = {
+    paperMode: parsed.paperMode,
+    eligibleClasses: parsed.eligibleClasses,
+    ...(fixedQuestions ? { fixedQuestions } : {}),
+    ...(parsed.paperMode === 'random' ? { sections: parsed.sections, pool: parsed.pool } : {}),
+  };
+  if (parsed.paperMode === 'random') {
+    const short = await mixedPaperShortfalls(draft);
+    if (short.length) {
+      throw new PaperValidationError({
+        sections: `The question bank cannot fill this paper yet: ${short.join('; ')}. Lower the numbers, or add banks, boards or classes.`,
+      });
+    }
+  }
+
+  const subjects = mixedSubjects(draft);
+  const questionCount = mixedQuestionCount(draft);
+  const shareLink =
+    parsed.visibility === 'private'
+      ? await generatePrivateShareLink(parsed.testName, parsed.eligibleClasses)
+      : await generateLogicalShareLink(parsed.testName, parsed.eligibleClasses);
+
+  return ScholarshipTest.create({
+    testName: parsed.testName,
+    description: parsed.description,
+    eligibleClasses: parsed.eligibleClasses,
+    subjects: subjects.length ? subjects : ['General'],
+    durationMins: parsed.durationMins,
+    // Read by older screens as subjects × per subject; the paper itself uses questionCount.
+    questionsPerSubject: Math.max(1, Math.ceil(questionCount / Math.max(1, subjects.length))),
+    questionCount,
+    shareLink,
+    ...draft,
+    shuffleQuestions: parsed.shuffleQuestions,
+    ...(parsed.visibility === 'private' ? { visibility: 'private' } : {}),
+    ...(actor.id ? { createdBy: String(actor.id) } : {}),
+    ...(actor.name ? { createdByName: String(actor.name).slice(0, 120) } : {}),
+  });
+}
+
+/**
  * Make a paper public or private.
  *
  * Going private REPLACES its link with a secret one: the readable link
@@ -1381,6 +1485,9 @@ export async function setScholarshipTestQuestionSource(testId: string, sourceIn:
   if (!Types.ObjectId.isValid(testId)) throw httpError(404, 'Test not found');
   const test: any = await ScholarshipTest.findById(testId).lean();
   if (!test) throw httpError(404, 'Test not found');
+  if (isMixedPaper(test)) {
+    throw httpError(400, 'This paper picks its own questions from every bank; it has no single bank to switch.', 'AGAT_PAPER_HAS_OWN_QUESTIONS');
+  }
   if (source === 'pipeline') {
     await assertPaperCanBeFilled(
       (test.eligibleClasses || []).map(Number),
@@ -1403,6 +1510,8 @@ export async function getScholarshipTestPreview(testId: string, classLevel?: num
   if (!previewClass || !test.eligibleClasses.includes(previewClass)) {
     throw new Error('Invalid class for preview');
   }
+
+  if (isMixedPaper(test)) return previewMixedPaper(test, previewClass);
 
   const ClassQuestionModel = getClassQuestionModel(`Class ${previewClass}`);
   const bySubject: Array<{
@@ -1525,6 +1634,67 @@ export async function getScholarshipTestPreview(testId: string, classLevel?: num
     previewClass,
     totalSelected,
     bySubject,
+  };
+}
+
+/**
+ * A redesigned paper as a candidate of `previewClass` could get it: a fixed
+ * paper's own questions in paper order, or one sample random draw. With the
+ * answer key — staff only.
+ */
+async function previewMixedPaper(test: any, previewClass: number) {
+  const shown = paperModeOf(test) === 'fixed' ? { ...test, shuffleQuestions: false } : test;
+  const drawn = await drawMixedPaper(shown, previewClass).catch((err) => {
+    throw new Error(`Not enough AGTS questions for this paper: ${err?.message || 'the bank cannot fill it'}`);
+  });
+  const found = await findQuestionsByRefs(drawn.refs);
+  const bySubject = new Map<string, any[]>();
+  for (const ref of drawn.refs) {
+    const q = found.get(ref.id);
+    if (!q) continue;
+    const subject = subjectDisplay(q.subject) || 'General';
+    const list = bySubject.get(subject) || [];
+    list.push({
+      _id: String(q._id),
+      text: q.text,
+      type: q.type,
+      subject,
+      chapter: q.chapter,
+      topic: q.topic,
+      difficulty: q.difficulty,
+      marks: q.marks || 1,
+      board: q.board,
+      bank: ref.bank,
+      sourceClass: ref.classLevel,
+      options: q.options || [],
+      correctAnswerText: q.correctAnswerText || '',
+      explanation: q.explanation || '',
+      diagramUrl: q.diagram?.url || q.diagramUrl || '',
+      questionOrigin: q.questionOrigin || '',
+      bookQuestionRef: q.bookQuestionRef || '',
+    });
+    bySubject.set(subject, list);
+  }
+  const blocks = [...bySubject.entries()].map(([subject, questions]) => ({
+    subject,
+    available: questions.length,
+    selected: questions.length,
+    questions,
+  }));
+  return {
+    test: {
+      _id: test._id,
+      testName: test.testName,
+      description: test.description,
+      durationMins: test.durationMins,
+      paperMode: paperModeOf(test),
+      questionCount: mixedQuestionCount(test),
+      subjects: mixedSubjects(test),
+      eligibleClasses: test.eligibleClasses,
+    },
+    previewClass,
+    totalSelected: blocks.reduce((s, b) => s + b.selected, 0),
+    bySubject: blocks,
   };
 }
 

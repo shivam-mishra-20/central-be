@@ -742,6 +742,36 @@ export async function paperCandidates(
     .exec()) as any[];
 }
 
+// ── AGAT papers from any bank (services/agat) ────────────────────────────────
+
+/** Stages that write; a read helper refuses them. */
+const WRITE_STAGES = ['$out', '$merge'];
+
+/**
+ * Run a READ aggregation on one class collection of the bank (AGAT question
+ * search and overview). Refuses a pipeline with a writing stage, so this can
+ * never change the bank. Results are normalized like every other read.
+ */
+export async function pipelineReadAggregate(classLevel: unknown, stages: Record<string, unknown>[]): Promise<any[]> {
+  const collection = requireCollection(classLevel);
+  const text = JSON.stringify(stages);
+  if (WRITE_STAGES.some((s) => text.includes(`"${s}"`))) throw new Error('A question bank read cannot write');
+  return (await modelFor(collection).aggregate(stages as any[]).allowDiskUse(true).exec()) as any[];
+}
+
+/** A plain READ find on one class collection of the bank (AGAT paper candidates). */
+export async function pipelineReadFind(
+  classLevel: unknown,
+  filter: Record<string, unknown>,
+  select: string,
+): Promise<any[]> {
+  if (!pipelineBankEnabled()) return [];
+  const collection = pipelineCollectionFor(classLevel);
+  if (!collection) return [];
+  const docs = (await modelFor(collection).find(filter).select(select).lean().exec()) as any[];
+  return docs.map((d) => normalizePipelineQuestion(d));
+}
+
 // ── Student self-practice (custom practice tests, lost-marks practice sets) ──
 
 /**
