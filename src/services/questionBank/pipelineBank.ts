@@ -358,7 +358,7 @@ export interface BankFilters {
   chapters?: string[];
   topic?: string;
   /** Exam board ("CBSE", "JEE"), case-insensitive. Scopes every level. */
-  board?: string;
+  board?: string | string[];
   type?: string;
   difficulty?: string;
   origin?: string;
@@ -387,7 +387,7 @@ export function readBankFilters(query: Record<string, unknown>): BankFilters {
     subjects: list(query.subject, 120, true),
     chapters: list(query.chapter, 300),
     topic: str(query.topic, 300),
-    board: str(query.board, 40),
+    board: list(query.board, 40, true),
     type: str(query.type, 40),
     difficulty: str(query.difficulty, 20),
     origin: str(query.origin, 80),
@@ -433,7 +433,11 @@ export function buildBankFilter(f: BankFilters, upTo: Level = 'all'): Record<str
   const and: Record<string, unknown>[] = [{ isActive: { $ne: false } }];
   const levels: Level[] = ['base', 'subject', 'chapter', 'topic', 'all'];
   const reach = levels.indexOf(upTo);
-  if (f.board) and.push({ board: new RegExp(`^${escapeRegex(f.board)}$`, 'i') });
+  if (f.board && (Array.isArray(f.board) ? f.board.length : f.board.trim())) {
+    const values = Array.isArray(f.board) ? f.board : [f.board];
+    const boards = values.map((board) => new RegExp(`^${escapeRegex(board)}$`, 'i'));
+    and.push(boards.length === 1 ? { board: boards[0] } : { board: { $in: boards } });
+  }
   if (reach >= 1 && f.subjects?.length) and.push({ subject: { $in: subjectMatchers(f.subjects) } });
   if (reach >= 2 && f.chapters?.length) and.push({ chapter: { $in: f.chapters } });
   if (reach >= 3 && f.topic) and.push({ topic: f.topic });
