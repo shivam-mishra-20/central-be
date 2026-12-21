@@ -66,3 +66,14 @@ export function requireTenantScope(what = 'tenant-scoped query'): TenantFilter {
 export function currentTenantOrgId(): string | null {
   return getTenantContext()?.orgId ?? null;
 }
+
+/**
+ * The organization to write on a new document, or nothing where there is none.
+ *
+ * The plugin stamps it as well. Say it where a document's organization is the
+ * point: a reviewer sees it, and it does not depend on the plugin's mode.
+ */
+export function ownOrg(): { orgId?: string } {
+  const orgId = currentTenantOrgId();
+  return orgId ? { orgId } : {};
+}

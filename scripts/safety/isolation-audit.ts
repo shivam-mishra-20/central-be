@@ -157,6 +157,12 @@ const CLASSIFIED: Finding[] = [
     why: 'Runs once per organization, each inside its own context.',
   },
   {
+    file: 'services/TeacherAttendanceCron.ts',
+    match: "forEachOrg('teacher-attendance'",
+    verdict: 'CONTEXTUALISED',
+    why: 'Runs once per organization, each inside its own context.',
+  },
+  {
     file: 'services/TeacherEodReminderCron.ts',
     match: "forEachOrg('eod-reminder'",
     verdict: 'CONTEXTUALISED',

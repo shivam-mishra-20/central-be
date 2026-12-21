@@ -21,6 +21,12 @@
  *    class covers — preparation, marking, doubt-solving and meetings all live
  *    there. The report names it neutrally and draws no conclusion from it.
  *
+ * ── Lunch ───────────────────────────────────────────────────────────────────
+ * A teacher on four punches a day also has a lunch (`lunchStart`, `lunchEnd`,
+ * `breakMinutes`). It is reported beside the hours and changes none of them:
+ * working hours stay from in to out. The punch-out is a real one; a lunch punch
+ * is never read as leaving (services/attendance/computeDay.ts).
+ *
  * ── Co-teachers ─────────────────────────────────────────────────────────────
  * A class taught by two teachers is the whole class for each of them: the main
  * teacher and every co-teacher are credited its full time. The part of a day's
@@ -29,7 +35,7 @@
  */
 
 import mongoose from 'mongoose';
-import { istEndOfDay, todayKey as istTodayKey } from '../utils/istDate';
+import { istEndOfDay, minutesToSlot, nowMinutesIST, todayKey as istTodayKey } from '../utils/istDate';
 import { getClassesForDateRange, weeklyRowWindow, windowCovers } from './schedule/classesForDate';
 
 // ─── Interval primitives ─────────────────────────────────────────────────────
@@ -114,6 +120,11 @@ export function toYMD(value: Date | string): string {
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+/** An instant's "HH:MM" in IST. */
+function istClock(value?: Date | string | null): string | null {
+  return value ? minutesToSlot(nowMinutesIST(new Date(value))) : null;
 }
 
 export function parseDateOnly(value: string, endOfDay: boolean): Date | null {
@@ -366,6 +377,10 @@ export interface DailyHoursRow {
   inTime: string | null;
   outTime: string | null;
   punchCount: number;
+  /** A day of four punches: the lunch, and every break together. Null otherwise. */
+  lunchStart: string | null;
+  lunchEnd: string | null;
+  breakMinutes: number | null;
   /** True when a punch-in exists but no usable punch-out. */
   missingPunchOut: boolean;
   /** True when a punch-out exists but no punch-in. */
@@ -398,7 +413,14 @@ export interface BuildRowInput {
   date: Date;
   isWorkingDay: boolean;
   holidayName: string | null;
-  attendance: { clockIn: string | null; clockOut: string | null; punchCount: number } | null;
+  attendance: {
+    clockIn: string | null;
+    clockOut: string | null;
+    punchCount: number;
+    lunchStart?: string | null;
+    lunchEnd?: string | null;
+    breakMinutes?: number | null;
+  } | null;
   schedule: Array<{
     scheduleId: string;
     subject: string;
@@ -483,6 +505,9 @@ export function buildDailyHoursRow(input: BuildRowInput): DailyHoursRow {
     inTime: clockIn,
     outTime: clockOut,
     punchCount: attendance ? attendance.punchCount || 0 : 0,
+    lunchStart: attendance?.lunchStart ?? null,
+    lunchEnd: attendance?.lunchEnd ?? null,
+    breakMinutes: attendance?.breakMinutes ?? null,
     missingPunchOut,
     missingPunchIn,
     incomplete,
@@ -579,6 +604,7 @@ export async function buildDailyHoursReport(options: DailyHoursOptions): Promise
           clockIn: { $first: '$clockIn' },
           lastPunchClockIn: { $last: '$clockIn' },
           actualClockOut: { $last: '$clockOut' },
+          day: { $first: '$day' },
           punchCount: { $sum: 1 },
         },
       },
@@ -620,7 +646,7 @@ export async function buildDailyHoursReport(options: DailyHoursOptions): Promise
   // ── Attendance by user + day ──────────────────────────────────────────────
   const attendanceByKey = new Map<
     string,
-    { clockIn: string | null; clockOut: string | null; punchCount: number }
+    NonNullable<BuildRowInput['attendance']>
   >();
   attRows.forEach((r: any) => {
     const clockIn = r.clockIn && r.clockIn !== '--:--' ? r.clockIn : null;
@@ -643,7 +669,10 @@ export async function buildDailyHoursReport(options: DailyHoursOptions): Promise
     attendanceByKey.set(`${String(r.studentId)}|${toYMD(r.date)}`, {
       clockIn,
       clockOut,
-      punchCount: r.punchCount || 1,
+      punchCount: r.day?.punchCount ?? (r.punchCount || 1),
+      lunchStart: istClock(r.day?.lunchStart),
+      lunchEnd: istClock(r.day?.lunchEnd),
+      breakMinutes: r.day?.breakMinutes ?? null,
     });
   });
 

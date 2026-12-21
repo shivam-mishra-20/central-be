@@ -8,6 +8,8 @@ import {
   getEffectiveRule,
   getEffectiveRulesBulk,
   formatMinutes,
+  workedTimeOf,
+  type WorkedTime,
 } from '../services/attendanceRuleService';
 import { INSTITUTE_ACCOUNT_CLAUSE } from '../utils/instituteAudience';
 import { tenantLookup } from '../core/tenancy';
@@ -133,7 +135,9 @@ export class AttendanceController {
   }
 
   // Helper for grouped aggregation by user (combines multiple punch records)
-  // First punch = Clock IN, Last punch = Clock OUT
+  // First punch = Clock IN, Last punch = Clock OUT. A teacher's day of four
+  // punches is one record whose `clockOut` is the real punch-out or absent
+  // (services/attendance/teacherDays.ts), so lunch is never taken for either.
   private static async aggregateGroupedByUser(matchQuery: any, postFilter: any = {}) {
     const aggregation: any[] = [
       { $match: matchQuery },
@@ -148,6 +152,7 @@ export class AttendanceController {
           actualClockOut: { $last: '$clockOut' },  // Or use explicit clockOut field if exists
           status: { $first: '$status' },
           lateIn: { $first: '$lateIn' },
+          day: { $first: '$day' },
           punchCount: { $sum: 1 },
           date: { $first: '$date' }
         }
@@ -185,6 +190,7 @@ export class AttendanceController {
             }
           },
           lateIn: 1,
+          day: 1,
           punchCount: 1,
           user: {
             _id: '$user._id',
@@ -258,7 +264,7 @@ export class AttendanceController {
           const inTime = r.clockIn && r.clockIn !== '--:--' ? r.clockIn : null;
           const outTime = r.clockOut && r.clockOut !== '--:--' ? r.clockOut : null;
           const rule = ruleMap.get(String(r.user._id));
-          const classification = classifyDay(inTime, outTime, rule!);
+          const classification = classifyDay(inTime, outTime, rule!, workedTimeOf(r.day));
           return {
             userId: r.user._id,
             name: r.user.name,
@@ -325,7 +331,7 @@ export class AttendanceController {
           const inTime = r.clockIn && r.clockIn !== '--:--' ? r.clockIn : null;
           const outTime = r.clockOut && r.clockOut !== '--:--' ? r.clockOut : null;
           const rule = ruleMap.get(String(r.user._id));
-          const classification = classifyDay(inTime, outTime, rule!);
+          const classification = classifyDay(inTime, outTime, rule!, workedTimeOf(r.day));
           return {
             userId: r.user._id,
             name: r.user.name,
@@ -443,6 +449,7 @@ export class AttendanceController {
              actualClockOut: { $last: '$clockOut' },
              status: { $first: '$status' },
              lateIn: { $first: '$lateIn' },
+             day: { $first: '$day' },
              punchCount: { $sum: 1 }
            }
          },
@@ -471,6 +478,7 @@ export class AttendanceController {
              },
              status: 1,
              lateIn: 1,
+             day: 1,
              punchCount: 1
            }
          },
@@ -497,7 +505,7 @@ export class AttendanceController {
          const inTime = r.clockIn && r.clockIn !== '--:--' ? r.clockIn : null;
          const outTime = r.clockOut && r.clockOut !== '--:--' ? r.clockOut : null;
 
-         const classification = classifyDay(inTime, outTime, effectiveRule);
+         const classification = classifyDay(inTime, outTime, effectiveRule, workedTimeOf(r.day));
 
          return {
            date: formatDateLocal(new Date(r.date)),
@@ -678,6 +686,7 @@ export class AttendanceController {
               actualClockOut: { $last: '$clockOut' },
               status: { $first: '$status' },
               lateIn: { $first: '$lateIn' },
+              day: { $first: '$day' },
               punchCount: { $sum: 1 },
             },
           },
@@ -742,6 +751,7 @@ export class AttendanceController {
           lateMinutes: r.lateIn ? parseInt(r.lateIn, 10) || 0 : 0,
           punchCount: r.punchCount || 1,
           countsPresent,
+          work: workedTimeOf(r.day),
         });
         rowsByUser.set(key, list);
       });
@@ -809,9 +819,9 @@ export class AttendanceController {
             total: userWorkingDates.length,
           },
           absentDates,
-          records: records.map(({ countsPresent, ...rest }: any) => {
+          records: records.map(({ countsPresent, work, ...rest }: any) => {
             const exportRule = exportRuleMap.get(String(u._id));
-            const classification = classifyDay(rest.inTime, rest.outTime, exportRule!);
+            const classification = classifyDay(rest.inTime, rest.outTime, exportRule!, work);
             return { ...rest, classification };
           }),
         };
@@ -960,6 +970,7 @@ export class AttendanceController {
               actualClockOut: { $last: '$clockOut' },
               status: { $first: '$status' },
               lateIn: { $first: '$lateIn' },
+              day: { $first: '$day' },
               punchCount: { $sum: 1 },
             },
           },
@@ -985,7 +996,10 @@ export class AttendanceController {
       }
 
       // ── Group attendance by user ──────────────────────────────────────────────
-      const attByUser = new Map<string, Map<string, { inTime: string | null; outTime: string | null }>>();
+      const attByUser = new Map<
+        string,
+        Map<string, { inTime: string | null; outTime: string | null; work: WorkedTime | null }>
+      >();
       attRows.forEach((r: any) => {
         const uid = String(r.studentId);
         const date = r._id.day as string;
@@ -995,7 +1009,7 @@ export class AttendanceController {
           r.punchCount > 1 && r.lastPunchClockIn && r.lastPunchClockIn !== '--:--' ? r.lastPunchClockIn : null;
 
         if (!attByUser.has(uid)) attByUser.set(uid, new Map());
-        attByUser.get(uid)!.set(date, { inTime, outTime });
+        attByUser.get(uid)!.set(date, { inTime, outTime, work: workedTimeOf(r.day) });
       });
 
       // ── Aggregate per user ────────────────────────────────────────────────────
@@ -1024,7 +1038,8 @@ export class AttendanceController {
           const cls = classifyDay(
             record?.inTime ?? null,
             record?.outTime ?? null,
-            rule
+            rule,
+            record?.work ?? null
           );
 
           // Today is not over. Someone who has punched in but not yet out is at

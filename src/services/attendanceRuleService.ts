@@ -284,6 +284,35 @@ export async function getEffectiveRulesBulk(
   return result;
 }
 
+// ─── Work without the lunch break ─────────────────────────────────────────────
+
+/** Work done on a day with its breaks taken out, and how much of it makes a full day. */
+export interface WorkedTime {
+  netMinutes: number;
+  fullDayMinutes: number;
+}
+
+/**
+ * The work a day of four punches shows, for `classifyDay`. Null unless both
+ * lunch punches are there: without them nobody knows how long the break was, and
+ * the day is judged by its hours at the institute alone, as always.
+ */
+export function workedTimeOf(
+  day:
+    | {
+        lunchStart?: unknown;
+        lunchEnd?: unknown;
+        netMinutes?: number | null;
+        fullDayWorkMinutes?: number | null;
+      }
+    | null
+    | undefined
+): WorkedTime | null {
+  if (!day?.lunchStart || !day.lunchEnd) return null;
+  if (typeof day.netMinutes !== 'number' || !day.fullDayWorkMinutes) return null;
+  return { netMinutes: day.netMinutes, fullDayMinutes: day.fullDayWorkMinutes };
+}
+
 // ─── Core classification ──────────────────────────────────────────────────────
 
 /**
@@ -294,11 +323,16 @@ export async function getEffectiveRulesBulk(
  * Returns both the legacy `deductionPct` field (for backward compatibility)
  * and the new salary-independent `deductionUnit` / `attendanceStatus` /
  * `deductionReason` fields.
+ *
+ * `work` can only raise a full-time day to a full one: enough work with the lunch
+ * break left out counts as a full day, even when the hours from in to out do not
+ * reach the rule's. A break never lowers what a day counts as.
  */
 export function classifyDay(
   clockIn: string | null | undefined,
   clockOut: string | null | undefined,
-  rule: EffectiveRule
+  rule: EffectiveRule,
+  work: WorkedTime | null = null
 ): DayClassification {
   const hasClockIn = Boolean(clockIn) && clockIn !== '--:--';
 
@@ -367,7 +401,7 @@ export function classifyDay(
   const fullDayMin = rule.fullDayMinHours * 60;
   const partialMin = rule.partialFullDayMinHours * 60;
 
-  if (workingMinutes >= fullDayMin) {
+  if (workingMinutes >= fullDayMin || (work && work.netMinutes >= work.fullDayMinutes)) {
     const deductionPct = isLate ? rule.lateDeductionPct : 0;
     if (isLate && rule.lateDeductionPct > 0) {
       reasons.push(`Late deduction: ${rule.lateDeductionPct}%`);

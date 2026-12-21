@@ -67,7 +67,10 @@ router.get('/my', authMiddleware, requireLegacyDataOwner('Student attendance'), 
 /**
  * @route   GET /api/attendance/me
  * @desc    Get current user's (teacher/student) attendance from Attendance collection
- *          Groups multiple punches per day: first punch = Clock IN, last punch = Clock OUT
+ *          Groups multiple punches per day: first punch = Clock IN, last punch = Clock OUT.
+ *          A teacher's day of four punches is one record whose clockOut is the real
+ *          punch-out or absent, so lunch is never shown as leaving. Its lunch, lateness
+ *          and flags are at GET /api/attendance/punches/me.
  * @access  Private
  */
 router.get('/me', authMiddleware, async (req: Request, res: Response) => {

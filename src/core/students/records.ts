@@ -78,6 +78,9 @@ export const STUDENT_LEFT_BEHIND: Record<string, string> = {
   'ReviewAuditLog.studentId': 'exists only with an attempt, which keeps the student',
   'DoubtTutorDraft.studentId': 'exists only with a doubt, which keeps the student',
   'Doubt.messages.sender': 'exists only with a doubt, which keeps the student',
+  'AttendancePunch.teacherId': 'only teachers’ punches are stored',
+  'AttendancePunch.machineUserId': 'only teachers’ punches are stored',
+  'AttendanceCorrection.teacherId': 'only teachers’ punches are corrected',
   'AuditLog.userId': 'an audit log',
   'AiUsageEvent.userId': 'a usage log',
 };

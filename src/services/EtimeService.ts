@@ -3,15 +3,19 @@ import User from '../models/User';
 import Attendance from '../models/Attendance';
 import AuditLog from '../models/AuditLog';
 import SocketService from './SocketService';
+import { isFourPunch, loadPolicyStore, type PolicyStore } from './attendance/policy';
+import { importPunches, loadTeachers, recomputeDays, type RecomputeResult } from './attendance/teacherDays';
 import {
   EtimePunch,
   PunchDay,
   checkSyncRange,
   dayNeedsWrite,
   formatDdMmYyyy,
+  formatIsoDay,
   groupPunchesByDay,
   idempotencyKeyFor,
   isNoDataMessage,
+  parseDdMmYyyy,
   splitIntoWindows,
   storedDateFor,
 } from './etimeSyncLogic';
@@ -37,6 +41,12 @@ export interface EtimeSyncResult {
   failed: number;
   /** Users whose stored attendance actually changed in this sync. */
   updatedUserIds: string[];
+  /**
+   * Those of them who are teachers on four punches a day. They get one
+   * notification about their day at the policy's time (attendance/dailyRun.ts)
+   * and none about a sync.
+   */
+  fourPunchUserIds: string[];
   written: number;
   unchanged: number;
   totalPunches: number;
@@ -54,6 +64,9 @@ const WRITE_CONCURRENCY = 8;
 const LOOKUP_CHUNK = 1_000;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** "21/12/2026" → "2026-12-21". */
+const isoDay = (ddMmYyyy: string) => formatIsoDay(parseDdMmYyyy(ddMmYyyy)!);
 
 /**
  * Pulls punches from eTimeOffice and stores one attendance record per person
@@ -128,6 +141,29 @@ class EtimeService {
   }
 
   /**
+   * Every punch the device service has for a range (dd/mm/yyyy), a month at a
+   * time. Throws when any part of it could not be read.
+   */
+  public async fetchPunches(
+    fromDate: string,
+    toDate: string,
+    onWindow: (done: number, total: number) => void = () => {},
+  ): Promise<{ punches: EtimePunch[]; windows: number }> {
+    const range = checkSyncRange(fromDate, toDate);
+    if (!range.ok) throw new Error(range.message);
+    const windows = splitIntoWindows(range.from, range.to, WINDOW_DAYS);
+    const punches: EtimePunch[] = [];
+    onWindow(0, windows.length);
+    for (let i = 0; i < windows.length; i += 1) {
+      const window = windows[i];
+      const batch = await this.fetchWindow(formatDdMmYyyy(window.from), formatDdMmYyyy(window.to));
+      punches.push(...batch);
+      onWindow(i + 1, windows.length);
+    }
+    return { punches, windows: windows.length };
+  }
+
+  /**
    * Fetch attendance for a date range and store it.
    * @param fromDate Format: dd/mm/yyyy
    * @param toDate Format: dd/mm/yyyy
@@ -141,20 +177,18 @@ class EtimeService {
     console.log(`[Etime] Sync ${fromDate} to ${toDate}`);
 
     try {
-      const range = checkSyncRange(fromDate, toDate);
-      if (!range.ok) throw new Error(range.message);
-
       // ── 1. Read the device, a month at a time ───────────────────────────
-      const windows = splitIntoWindows(range.from, range.to, WINDOW_DAYS);
-      const punches: EtimePunch[] = [];
-      report({ stage: 'fetching', done: 0, total: windows.length });
-      for (let i = 0; i < windows.length; i += 1) {
-        const window = windows[i];
-        const batch = await this.fetchWindow(formatDdMmYyyy(window.from), formatDdMmYyyy(window.to));
-        punches.push(...batch);
-        report({ stage: 'fetching', done: i + 1, total: windows.length });
-      }
-      console.log(`[Etime] ${punches.length} punches in ${windows.length} window(s)`);
+      const fetchedAt = new Date();
+      const { punches, windows } = await this.fetchPunches(fromDate, toDate, (done, total) =>
+        report({ stage: 'fetching', done, total }),
+      );
+      console.log(`[Etime] ${punches.length} punches in ${windows} window(s)`);
+
+      // ── 1b. Teachers on four punches a day ──────────────────────────────
+      // Their days are worked out from every punch (attendance/teacherDays.ts),
+      // not from the first and the last one, so steps 2 to 4 leave them out.
+      const policy = await loadPolicyStore();
+      const fourPunch = await this.syncFourPunchTeachers(punches, fromDate, toDate, fetchedAt, policy);
 
       // ── 2. One day per person, matched to a user by employee code ───────
       const { days, skipped } = groupPunchesByDay(punches);
@@ -172,6 +206,7 @@ class EtimeService {
       let unmatched = 0;
       for (const day of days) {
         const userId = userMap.get(day.code);
+        if (userId && fourPunch.teacherIds.has(userId) && isFourPunch(policy, isoDay(day.datePart))) continue;
         if (!userId) {
           unmatched += 1;
           unmatchedCodes.add(day.code);
@@ -230,22 +265,28 @@ class EtimeService {
         report({ stage: 'saving', done: handled, total: pending.length });
       }
 
+      fourPunch.changedUserIds.forEach((id) => updatedUserIds.add(id));
+      written += fourPunch.written;
+      failed += fourPunch.failed;
+      errors.push(...fourPunch.errors);
+
       const result: EtimeSyncResult = {
-        processed: matched.length,
+        processed: matched.length + fourPunch.days,
         failed,
         updatedUserIds: Array.from(updatedUserIds),
+        fourPunchUserIds: fourPunch.changedUserIds,
         written,
-        unchanged,
+        unchanged: unchanged + fourPunch.days - fourPunch.written - fourPunch.failed,
         totalPunches: punches.length,
         skippedPunches: skipped,
         unmatched,
         unmatchedCodes: Array.from(unmatchedCodes).slice(0, 20),
-        windows: windows.length,
-        errors,
+        windows,
+        errors: errors.slice(0, 5),
       };
 
       console.log(
-        `[Etime] Done: ${matched.length} days (${written} written, ${unchanged} unchanged, ${failed} failed), ` +
+        `[Etime] Done: ${result.processed} days (${written} written, ${result.unchanged} unchanged, ${failed} failed), ` +
           `${unmatched} days with unknown employee codes`,
       );
 
@@ -258,9 +299,9 @@ class EtimeService {
           toDate,
           totalPunches: punches.length,
           groupsProcessed: days.length,
-          processed: matched.length,
+          processed: result.processed,
           written,
-          unchanged,
+          unchanged: result.unchanged,
           failed,
           unmatched,
         },
@@ -278,6 +319,28 @@ class EtimeService {
       }).catch(() => {});
       throw error;
     }
+  }
+
+  /** Stores the four-punch teachers' punches and works out their days in the range again. */
+  private async syncFourPunchTeachers(
+    punches: EtimePunch[],
+    fromDate: string,
+    toDate: string,
+    fetchedAt: Date,
+    store: PolicyStore,
+  ): Promise<RecomputeResult & { teacherIds: Set<string> }> {
+    if (!store.versions.some((version) => version.mode === 'four_punch')) {
+      return { days: 0, written: 0, failed: 0, changedUserIds: [], errors: [], teacherIds: new Set() };
+    }
+    const teachers = await loadTeachers();
+    await importPunches(punches, teachers, store);
+    const recomputed = await recomputeDays({
+      fromKey: isoDay(fromDate),
+      toKey: isoDay(toDate),
+      asOf: fetchedAt,
+      store,
+    });
+    return { ...recomputed, teacherIds: new Set(teachers.map((teacher) => String(teacher._id))) };
   }
 
   /**
