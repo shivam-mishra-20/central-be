@@ -15,10 +15,15 @@ const scholarshipTestSchema = new mongoose.Schema(
       required: true,
       enum: [7, 8, 9, 10, 11, 12],
     },
+    /**
+     * Papers made before the redesign: Math, Science, English or History (the
+     * old builder's four, enforced in scholarshipService.normalizeSubjects).
+     * Redesigned papers: the subjects of their questions, as the banks name
+     * them ("Mathematics", "Physics", …), for display only.
+     */
     subjects: {
       type: [String],
       required: true,
-      enum: ['Math', 'Science', 'English', 'History'],
     },
     durationMins: {
       type: Number,
@@ -72,6 +77,54 @@ const scholarshipTestSchema = new mongoose.Schema(
       enum: ['public', 'private'],
       required: false,
     },
+
+    // ── Redesigned papers (services/agat/paperRules) ─────────────────────────
+    // Absent on every paper made before 2026-12-21, which keep choosing their
+    // questions by `questionSource` + `subjects` × `questionsPerSubject`.
+    /** 'fixed' = the admin picked the questions; 'random' = drawn per candidate from `pool`. */
+    paperMode: { type: String, enum: ['fixed', 'random'], required: false },
+    /** fixed: the questions, each with the bank and class collection it lives in. */
+    fixedQuestions: {
+      type: [
+        new mongoose.Schema(
+          {
+            id: { type: String, required: true },
+            bank: { type: String, enum: ['legacy', 'pipeline'], required: true },
+            classLevel: { type: Number, required: true, min: 1, max: 12 },
+            subject: { type: String, default: '' },
+          },
+          { _id: false }
+        ),
+      ],
+      default: undefined,
+    },
+    /** random: how many questions of each subject. */
+    sections: {
+      type: [
+        new mongoose.Schema(
+          { subject: { type: String, required: true }, count: { type: Number, required: true, min: 1 } },
+          { _id: false }
+        ),
+      ],
+      default: undefined,
+    },
+    /** random: where they are drawn from. Empty boards = any; empty classes = the candidate's own class. */
+    pool: {
+      type: new mongoose.Schema(
+        {
+          banks: { type: [String], default: [] },
+          boards: { type: [String], default: [] },
+          classes: { type: [Number], default: [] },
+        },
+        { _id: false }
+      ),
+      default: undefined,
+    },
+    /** Shuffle the question order for each candidate (default on). */
+    shuffleQuestions: { type: Boolean, required: false },
+    /** Questions on a redesigned paper (old papers: subjects × questionsPerSubject). */
+    questionCount: { type: Number, required: false },
+    createdByName: { type: String, required: false },
   },
   { timestamps: true }
 );
@@ -89,6 +142,13 @@ export interface IScholarshipTest extends mongoose.Document {
   totalAttempts: number;
   questionSource?: 'legacy' | 'pipeline';
   visibility?: 'public' | 'private';
+  paperMode?: 'fixed' | 'random';
+  fixedQuestions?: Array<{ id: string; bank: 'legacy' | 'pipeline'; classLevel: number; subject: string }>;
+  sections?: Array<{ subject: string; count: number }>;
+  pool?: { banks: string[]; boards: string[]; classes: number[] };
+  shuffleQuestions?: boolean;
+  questionCount?: number;
+  createdByName?: string;
   createdAt: Date;
   updatedAt: Date;
 }

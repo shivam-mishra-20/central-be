@@ -33,8 +33,11 @@ import {
   isPrivateTest,
   loadAttemptPaper,
   normalizeSubjects,
+  questionsForAttempt,
   responsesOf,
 } from '../scholarshipService';
+import { isMixedPaper, mixedQuestionCount, mixedSubjects, publicOffer } from '../agat/paperRules';
+import { mixedPaperShortfalls } from '../agat/questionPool';
 import { scorePaper, type ScoreSummary } from '../assessment/assessmentScoring';
 import { analyzeAttempt, ANALYTICS_VERSION, type AnalysisReport } from '../assessment/assessmentAnalytics';
 import { agtsDisplayName, agtsPublicDescription, attemptDisplayName } from './agtsNaming';
@@ -55,7 +58,7 @@ import {
 import { notifyAdmissionsStaff } from '../admissions/admissionAlerts';
 import { currentAdmissionSession } from '../admissions/admissionValidation';
 import { questionSourceOf, type QuestionSource } from '../questionBank/paperBank';
-import { findPipelineQuestionsByIds, isInlineImage } from '../questionBank/pipelineBank';
+import { isInlineImage } from '../questionBank/pipelineBank';
 
 export class AgtsError extends Error {
   constructor(
@@ -113,7 +116,34 @@ async function activeQuestions(classLevel: number, subject: string, source: Ques
   return n;
 }
 
+// A redesigned paper's verdict, per paper version (its id and last change).
+const mixedVerdicts = new Map<string, { reasons: string[]; at: number }>();
+
+/**
+ * Why a paper cannot start right now ([] = it can). Redesigned papers check
+ * their own questions or pool (agat/questionPool); older papers keep the
+ * per-class bank counts below. Cached five minutes either way.
+ */
+export async function paperShortfalls(test: any): Promise<string[]> {
+  if (!isMixedPaper(test)) return (await isAvailable(test)) ? [] : ['The question bank does not hold enough questions for every class'];
+  const key = `${String(test?._id || '')}|${new Date(test?.updatedAt || 0).getTime()}`;
+  const hit = mixedVerdicts.get(key);
+  if (hit && Date.now() - hit.at < AVAILABILITY_TTL_MS) return hit.reasons;
+  const classes: number[] = (test?.eligibleClasses || []).filter((c: number) =>
+    (AGTS_CLASS_LEVELS as readonly number[]).includes(Number(c)),
+  );
+  const reasons = classes.length
+    ? await mixedPaperShortfalls(test, classes).catch((err) => {
+        console.warn('[agts] paper check failed:', err?.message);
+        return ['The question bank could not be reached'];
+      })
+    : ['No class can take this paper'];
+  mixedVerdicts.set(key, { reasons, at: Date.now() });
+  return reasons;
+}
+
 async function isAvailable(test: any): Promise<boolean> {
+  if (isMixedPaper(test)) return (await paperShortfalls(test)).length === 0;
   const subjects = normalizeSubjects(test?.subjects || []);
   const perSubject = Number(test?.questionsPerSubject) || 15;
   const source = questionSourceOf(test);
@@ -130,10 +160,11 @@ async function isAvailable(test: any): Promise<boolean> {
 }
 
 function publicTestView(test: any) {
-  const subjects = normalizeSubjects(test?.subjects || []);
+  const mixed = isMixedPaper(test);
+  const subjects = mixed ? mixedSubjects(test) : normalizeSubjects(test?.subjects || []);
   const perSubject = Number(test?.questionsPerSubject) || 15;
   const classes: number[] = Array.isArray(test?.eligibleClasses) ? test.eligibleClasses : [];
-  const questionCount = subjects.length * perSubject;
+  const questionCount = mixed ? mixedQuestionCount(test) : subjects.length * perSubject;
   const durationMins = Number(test?.durationMins) || 60;
   return {
     ref: test?.shareLink || String(test?._id || ''),
@@ -397,11 +428,7 @@ async function assertOptionOnQuestion(attempt: any, answer: AnswerInput) {
     throw new AgtsError(400, 'AGTS_QUESTION_NOT_ON_PAPER', 'That question is not part of this test.');
   }
   if (!answer.chosenOptionId) return;
-  const Model = getClassQuestionModel(`Class ${attempt.classLevel}`);
-  const q: any =
-    questionSourceOf(attempt) === 'pipeline'
-      ? (await findPipelineQuestionsByIds(attempt.classLevel, [answer.questionId], { select: 'options' }))[0]
-      : await Model.findById(answer.questionId).select('options._id').lean();
+  const [q]: any[] = await questionsForAttempt(attempt, [answer.questionId], 'options');
   const ids = new Set((q?.options || []).map((o: any) => String(o._id)));
   if (!ids.has(answer.chosenOptionId)) {
     throw new AgtsError(400, 'AGTS_OPTION_NOT_ON_QUESTION', 'That option does not belong to this question.');
@@ -651,7 +678,9 @@ export async function getSharedResult(token: string) {
     throw new AgtsError(404, 'AGTS_LINK_INVALID', 'This result link is invalid or has expired.');
   }
   const report = await reportFor(attempt);
-  return { ...report, shared: true, guidance: { requested: false, available: false } };
+  // The scholarship and admission details, once an admin approved them.
+  const offer = publicOffer((attempt as any).scholarshipOffer);
+  return { ...report, shared: true, guidance: { requested: false, available: false }, ...(offer ? { offer } : {}) };
 }
 
 export async function requestGuidance(attemptId: string, key: string, body: any) {

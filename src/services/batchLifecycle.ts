@@ -78,6 +78,7 @@ export const BATCH_NAME_SNAPSHOTS: Record<string, string> = {
   'Lead.offer.batch': 'the offer as it was made',
   'RoomAllocation.assignments.batch': 'a printed seating plan',
   'ScholarshipAttempt.batch': 'a public applicant, not a student of the institute',
+  'ScholarshipAttempt.scholarshipOffer.batch': 'the AGAT offer as it was approved and sent to the family',
   'OrgPolicy.batch.mergeRules.merge': 'only the existing system merges batches',
   'OrgPolicy.batch.mergeRules.into': 'only the existing system merges batches',
 };
