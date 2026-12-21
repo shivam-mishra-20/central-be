@@ -163,6 +163,14 @@ const CLASSIFIED: Finding[] = [
     why: 'Runs once per organization, each inside its own context.',
   },
   {
+    file: 'services/OfflineCheckingReminderCron.ts',
+    match: "forEachOrg('offline-checking-reminders'",
+    verdict: 'CONTEXTUALISED',
+    why:
+      'Runs once per organization, each inside its own context; every read and claim is a Mongoose ' +
+      'TestResult/User query, so the tenant plugin scopes it.',
+  },
+  {
     file: 'services/SubscriptionLifecycleCron.ts',
     match: 'runLifecycleSweep(',
     verdict: 'GLOBAL',

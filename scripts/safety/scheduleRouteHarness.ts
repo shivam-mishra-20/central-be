@@ -221,14 +221,21 @@ export interface Harness {
 }
 
 export async function bootScheduleRouter(): Promise<Harness> {
-  const router = require('../../src/routes/api/scheduleRoutes').default;
-  const days = require('../../src/routes/api/scheduleDayRoutes').default;
-  const parents = require('../../src/routes/api/parentRoutes').default;
+  return bootRoutes({
+    '/api/schedule/days': require('../../src/routes/api/scheduleDayRoutes')
+      .default,
+    '/api/schedule': require('../../src/routes/api/scheduleRoutes').default,
+    '/api/parent': require('../../src/routes/api/parentRoutes').default,
+  });
+}
+
+/** Real routers mounted at their paths (in this order), over a real socket. */
+export async function bootRoutes(
+  mounts: Record<string, unknown>,
+): Promise<Harness> {
   const app = express();
   app.use(express.json());
-  app.use('/api/schedule/days', days);
-  app.use('/api/schedule', router);
-  app.use('/api/parent', parents);
+  for (const [path, router] of Object.entries(mounts)) app.use(path, router);
   const server = http.createServer(app);
   await new Promise<void>((resolve) =>
     server.listen(0, '127.0.0.1', () => resolve()),

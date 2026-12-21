@@ -335,6 +335,49 @@ export async function createAndSendNotification(payload: {
 }
 
 /**
+ * Notify staff (teachers and admins), and only staff.
+ *
+ * Saves one in-app notification per person (with `actionUrl`, the main-site
+ * page it opens, since the main site has no inbox of its own), sends it to any
+ * open app at once, and pushes it to every device they are signed in on.
+ *
+ * Staff only on purpose: these notices quote staff notes, so an id that turned
+ * out to be a student's or a parent's must reach nobody.
+ */
+export async function sendStaffNotifications(
+  userIds: string[],
+  notice: { title: string; body: string; data?: Record<string, unknown>; actionUrl?: string; type?: string },
+): Promise<number> {
+  try {
+    const ids = [...new Set(userIds.map(String))].filter(isValidObjectId);
+    if (ids.length === 0) return 0;
+    const staff = await User.find({ _id: { $in: ids }, role: { $in: ['teacher', 'admin'] } }).select('_id');
+    if (staff.length === 0) return 0;
+
+    const type = (notice.type || 'exam') as any;
+    const data = normalizeNotificationData(type, notice.data);
+    const created = await Notification.insertMany(
+      staff.map((u: any) => ({
+        userId: u._id,
+        type,
+        title: notice.title,
+        message: notice.body,
+        data,
+        ...(notice.actionUrl ? { actionUrl: notice.actionUrl } : {}),
+        priority: 'medium',
+        read: false,
+      })),
+    );
+    (created || []).forEach((doc: any) => emitRealtimeNotification(doc.userId, doc));
+    await pushNotifications((created || []) as any[]);
+    return created.length;
+  } catch (error) {
+    console.error('[sendStaffNotifications] Error:', error);
+    return 0;
+  }
+}
+
+/**
  * Broadcast notification to a list of user IDs
  */
 export async function broadcastNotification(userIds: string[], payload: {

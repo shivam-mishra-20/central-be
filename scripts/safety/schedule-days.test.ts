@@ -1290,7 +1290,9 @@ async function main() {
     const IN_A_WEEK = addDays(todayKey(), 7);
     const LATER = addDays(todayKey(), 8);
     // Nothing of the sections above may be in the way, whatever today is.
-    ['Schedule', 'ScheduleDay', 'ScheduleDayVersion'].forEach(emptyRows);
+    ['Schedule', 'ScheduleDay', 'ScheduleDayVersion', 'Leave'].forEach(
+      emptyRows,
+    );
     for (const dateKey of [YESTERDAY, todayKey(), IN_A_WEEK, LATER])
       await sheetFor(dateKey, oneClass);
     eq(

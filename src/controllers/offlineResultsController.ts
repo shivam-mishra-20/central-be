@@ -6,22 +6,68 @@ import User from '../models/User';
 import { sendStudentNotifications } from '../services/notificationService';
 import { INSTITUTE_ACCOUNT_CLAUSE } from '../utils/instituteAudience';
 import { staffHolds } from '../middlewares/requirePermission';
+import {
+  canManageTest,
+  canWorkOnTest,
+  forViewer,
+  isAdminAccount,
+  isAssignedTeacher,
+} from '../services/offlineTests/access';
+import {
+  CheckingError,
+  applyAssignment,
+  applyNote,
+  deliver,
+  findTeacher,
+  parseDeadline,
+  removeAssignment,
+  type Outgoing,
+} from '../services/offlineTests/checking';
+import { hasResults, resultsStatusOf, withBlanksAbsent } from '../services/offlineTests/rules';
+import { actorOf, presentChecking } from './offlineChecksController';
+
+/*
+ * Which tests a user may open or change (services/offlineTests/access.ts):
+ * a teacher changes only the tests they created, an admin account every test,
+ * and the teacher assigned to check a test may also open it and save its marks.
+ * The route guards (exams.update / results.publish / exams.delete) still apply
+ * on top: these decide WHICH tests, they decide what kind of change.
+ */
 
 /**
- * May this user open or change (read, edit, re-mark, delete) this offline test?
- *
- * A teacher changes only the tests they created — the same scope their test
- * list already has (getAllTests). An admin account manages every test. The
- * route guards (exams.update / results.publish / exams.delete) still apply on
- * top: this decides WHICH tests, they decide what kind of change.
+ * An admin's note and checking assignment, sent with the test itself from the
+ * one create/edit form: `note` (text, empty clears it) and `checking`
+ * ({ teacherId, deadline }, or null to remove it). Ignored for anyone else.
  */
-function canManageTest(user: any, test: { createdBy?: unknown }): boolean {
-  if (String(user?.accountRole ?? user?.role ?? '') === 'admin') return true;
-  return !!test.createdBy && String(test.createdBy) === String(user?.id);
+async function applyAdminExtras(req: Request, test: any): Promise<Outgoing[]> {
+  const user = (req as any).user;
+  if (!isAdminAccount(user)) return [];
+  const body = req.body ?? {};
+  const actor = await actorOf(req);
+  if (body.note !== undefined) applyNote(test, body.note, actor);
+  if (body.checking === null) return removeAssignment(test, actor);
+  if (body.checking && typeof body.checking === 'object') {
+    const teacher = await findTeacher(body.checking.teacherId);
+    return applyAssignment(test, teacher, parseDeadline(body.checking.deadline), actor);
+  }
+  return [];
+}
+
+function refusal(res: Response, error: unknown): boolean {
+  if (error instanceof CheckingError) {
+    res.status(error.status).json({ message: error.message, code: error.code });
+    return true;
+  }
+  return false;
 }
 
 const NOT_YOUR_TEST = {
   message: 'You can only change offline tests you created. Ask an admin to change this one.',
+  code: 'NOT_TEST_OWNER',
+};
+
+const NOT_YOUR_MARKS = {
+  message: 'You can only enter marks for offline tests you created or are assigned to check.',
   code: 'NOT_TEST_OWNER',
 };
 
@@ -162,14 +208,17 @@ export const createTest = async (req: Request, res: Response) => {
       batch,
       subject,
       maxMarks,
-      studentResults: studentResults || [],
+      studentResults: withBlanksAbsent(studentResults || []),
       createdBy: authUser.id,
     });
 
     applyAssignmentFields(newTest, req.body);
+    if (hasResults(newTest)) newTest.resultsDeclaredAt = new Date();
+    const outgoing = await applyAdminExtras(req, newTest);
 
     await newTest.save();
     console.log(`[TestResults] Created test: ${testName} for ${className}`);
+    await deliver(outgoing);
 
     // Notify assigned students if the test is dated today/in the future.
     await notifyUpcomingTest(newTest).catch((err) =>
@@ -178,6 +227,7 @@ export const createTest = async (req: Request, res: Response) => {
 
     res.status(201).json(newTest);
   } catch (error: any) {
+    if (refusal(res, error)) return;
     console.error('[TestResults] Create error:', error);
     res.status(500).json({ message: 'Failed to create test', error: error.message });
   }
@@ -190,9 +240,11 @@ export const getAllTests = async (req: Request, res: Response) => {
     const { class: className, batch, subject, search } = req.query;
 
     const query: any = {};
-    // Staff only (route guard). A teacher lists the tests they created; an
-    // admin account lists all — the same rule canManageTest applies to changes.
-    if (String(authUser?.accountRole ?? authUser?.role ?? '') !== 'admin') query.createdBy = authUser.id;
+    // Staff only (route guard). A teacher lists the tests they created and the
+    // ones they are assigned to check; an admin account lists all.
+    if (!isAdminAccount(authUser)) {
+      query.$or = [{ createdBy: String(authUser.id) }, { 'checking.teacherId': String(authUser.id) }];
+    }
     if (className) query.class = className;
     if (batch) query.batch = batch;
     if (subject) query.subject = subject;
@@ -211,8 +263,13 @@ export const getAllTests = async (req: Request, res: Response) => {
     const creatorMap: Record<string, { name: string; role: string }> = {};
     creators.forEach((c: any) => { creatorMap[String(c._id)] = { name: c.name, role: c.role }; });
 
+    const now = new Date();
     const enriched = tests.map((t: any) => ({
-      ...t,
+      ...forViewer(authUser, t),
+      checking: presentChecking(forViewer(authUser, t).checking, now),
+      resultsStatus: resultsStatusOf(t),
+      canManage: canManageTest(authUser, t),
+      assignedToMe: isAssignedTeacher(authUser, t),
       createdByName: creatorMap[t.createdBy]?.name || 'Unknown',
       createdByRole: creatorMap[t.createdBy]?.role || 'teacher',
       studentCount: Array.isArray(t.studentResults) ? t.studentResults.length : 0,
@@ -244,14 +301,20 @@ export const getTestById = async (req: Request, res: Response) => {
     if (!test) {
       return res.status(404).json({ message: 'Test not found' });
     }
-    // A test carries every student's marks: only its creator or an admin reads
-    // it — the same rule as the teacher's list and every change.
-    if (!canManageTest((req as any).user, test)) {
-      return res.status(403).json({ message: 'You can only open offline tests you created.', code: 'NOT_TEST_OWNER' });
+    // A test carries every student's marks: only its creator, the teacher
+    // assigned to check it, or an admin reads it.
+    const viewer = (req as any).user;
+    if (!canWorkOnTest(viewer, test as any)) {
+      return res.status(403).json({ message: 'You can only open offline tests you created or are assigned to check.', code: 'NOT_TEST_OWNER' });
     }
 
+    const visible: any = forViewer(viewer, test as any);
     res.json({
-      ...test,
+      ...visible,
+      checking: presentChecking(visible.checking),
+      resultsStatus: resultsStatusOf(test),
+      canManage: canManageTest(viewer, test as any),
+      assignedToMe: isAssignedTeacher(viewer, test as any),
       studentResults: await withStudentImages(test.studentResults as any[]),
     });
   } catch (error: any) {
@@ -304,28 +367,40 @@ async function withStudentImages<T extends { studentId?: string }>(rows: T[]): P
 export const updateTestResults = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { studentResults } = req.body;
-
-    if (!studentResults || !Array.isArray(studentResults)) {
+    if (!Array.isArray(req.body?.studentResults)) {
       return res.status(400).json({ message: 'Invalid student results data' });
     }
+    // No entry means absent; a typed 0 stays 0.
+    const studentResults = withBlanksAbsent<IStudentResult>(req.body.studentResults);
 
     const test = await TestResult.findById(id);
     if (!test) {
       return res.status(404).json({ message: 'Test not found' });
     }
-    if (!canManageTest((req as any).user, test)) {
-      return res.status(403).json(NOT_YOUR_TEST);
+    if (!canWorkOnTest((req as any).user, test)) {
+      return res.status(403).json(NOT_YOUR_MARKS);
     }
 
     // Track which students already had a graded result so we only notify each
     // student the first time their result becomes available.
     const isGraded = (r: any) => (Number(r?.marksObtained) || 0) > 0 || !!r?.isAbsent;
+    // A 0 is a mark too. App versions from before "no entry means absent" send
+    // a 0 for a blank, but only the current clients say `isAbsent: false` with it.
+    const isResult = (r: any) => isGraded(r) || r?.isAbsent === false;
     const previouslyGraded = new Set(
       (test.studentResults || []).filter(isGraded).map((r: any) => String(r.studentId))
     );
+    // ...or when marks replace an Absent they were already told about, which
+    // is what happens when a test is saved half-way and finished later.
+    const wasAbsent = new Set(
+      (test.studentResults || []).filter((r: any) => r?.isAbsent).map((r: any) => String(r.studentId))
+    );
 
     test.studentResults = studentResults;
+    // Saving marks declares the results (they are visible from now on); the
+    // first save stamps when, for the admins' "declared this week".
+    if (!hasResults(test)) test.resultsDeclaredAt = null;
+    else if (!test.resultsDeclaredAt) test.resultsDeclaredAt = new Date();
     await test.save();
 
     // "New Result Available" notification for students newly graded.
@@ -333,9 +408,10 @@ export const updateTestResults = async (req: Request, res: Response) => {
     const newlyGraded = (studentResults as any[])
       .filter(
         (r) =>
-          isGraded(r) &&
-          !previouslyGraded.has(String(r.studentId)) &&
-          !alreadyNotified.has(String(r.studentId))
+          (!r.isAbsent && wasAbsent.has(String(r.studentId))) ||
+          (isResult(r) &&
+            !previouslyGraded.has(String(r.studentId)) &&
+            !alreadyNotified.has(String(r.studentId)))
       )
       .map((r) => String(r.studentId));
 
@@ -347,7 +423,7 @@ export const updateTestResults = async (req: Request, res: Response) => {
         { type: 'offline_result', testId: String(test._id), screen: '/(student)/modules/results' },
         'exam'
       );
-      test.resultsNotifiedStudentIds = [...alreadyNotified, ...newlyGraded];
+      test.resultsNotifiedStudentIds = [...new Set([...alreadyNotified, ...newlyGraded])];
       await test.save();
     }
 
@@ -388,6 +464,7 @@ export const updateTestProperties = async (req: Request, res: Response) => {
     test.maxMarks = maxMarks;
 
     applyAssignmentFields(test, req.body);
+    const outgoing = await applyAdminExtras(req, test);
 
     if (maxMarksChanged && test.studentResults && test.studentResults.length > 0) {
       test.studentResults = test.studentResults.map((result) => {
@@ -412,6 +489,7 @@ export const updateTestProperties = async (req: Request, res: Response) => {
     }
 
     await test.save();
+    await deliver(outgoing);
 
     // Notify assigned students if this is (still) an upcoming test and they
     // weren't notified yet.
@@ -422,6 +500,7 @@ export const updateTestProperties = async (req: Request, res: Response) => {
     console.log(`[TestResults] Updated properties for test: ${test.testName}`);
     res.json(test);
   } catch (error: any) {
+    if (refusal(res, error)) return;
     console.error('[TestResults] Update properties error:', error);
     res.status(500).json({ message: 'Failed to update test properties', error: error.message });
   }

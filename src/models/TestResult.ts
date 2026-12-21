@@ -14,6 +14,65 @@ export interface IStudentResult {
 // UI, /api/teacher/students filters and notification fan-out can be reused.
 export type TestAssignmentType = 'all' | 'class' | 'batch' | 'students';
 
+/**
+ * The staff note on a test. Staff only: no student or parent reader selects
+ * it (they read named fields, see offlineResultsRoutes.ts and writtenTests.ts).
+ */
+export interface ITestNote {
+  text: string;
+  updatedBy: string;
+  updatedByName: string;
+  updatedAt: Date;
+}
+
+export type CheckingStatus = 'assigned' | 'checking' | 'checked' | 'marks_uploaded';
+
+/**
+ * Paper checking given to one teacher, with a deadline (an instant; shown in
+ * IST). `assignmentId` changes whenever the teacher or the deadline changes, so
+ * a reminder claimed for one assignment can never be sent for the next.
+ */
+export interface ITestChecking {
+  assignmentId: string;
+  teacherId: string;
+  teacherName: string;
+  deadline: Date;
+  status: CheckingStatus;
+  assignedBy: string;
+  assignedByName: string;
+  assignedAt: Date;
+  statusUpdatedAt: Date;
+  statusUpdatedBy: string;
+  /** When each notice went out (or was passed over); null while still due. */
+  reminders: {
+    before24hAt: Date | null;
+    before3hAt: Date | null;
+    overdueAt: Date | null;
+  };
+}
+
+export type CheckingHistoryAction =
+  | 'assigned'
+  | 'reassigned'
+  | 'deadline_changed'
+  | 'status_changed'
+  | 'removed';
+
+export interface ICheckingHistoryEntry {
+  at: Date;
+  action: CheckingHistoryAction;
+  byId: string;
+  byName: string;
+  teacherId?: string;
+  teacherName?: string;
+  previousTeacherId?: string;
+  previousTeacherName?: string;
+  deadline?: Date;
+  previousDeadline?: Date;
+  status?: CheckingStatus;
+  previousStatus?: CheckingStatus;
+}
+
 export interface ITestResult extends Document {
   testName: string;
   testDate: string; // yyyy-mm-dd format
@@ -31,10 +90,74 @@ export interface ITestResult extends Document {
   // Notification guards so students aren't spammed on every edit.
   notifiedUpcoming: boolean;
   resultsNotifiedStudentIds: string[];
+  /**
+   * When marks were first saved, which is when results are declared (saving
+   * releases them to students). Null while no marks are saved. Tests from
+   * before this field have none until scripts/offline-tests-backfill.ts runs.
+   */
+  resultsDeclaredAt?: Date | null;
+  note?: ITestNote | null;
+  checking?: ITestChecking | null;
+  checkingHistory: ICheckingHistoryEntry[];
   createdBy: string; // Teacher who created the test
   createdAt: Date;
   updatedAt: Date;
 }
+
+const CHECKING_STATUS_VALUES: CheckingStatus[] = ['assigned', 'checking', 'checked', 'marks_uploaded'];
+
+const noteSchema = new Schema<ITestNote>(
+  {
+    text: { type: String, required: true, trim: true, maxlength: 500 },
+    updatedBy: { type: String, required: true },
+    updatedByName: { type: String, default: '' },
+    updatedAt: { type: Date, required: true },
+  },
+  { _id: false },
+);
+
+const checkingSchema = new Schema<ITestChecking>(
+  {
+    assignmentId: { type: String, required: true },
+    teacherId: { type: String, required: true },
+    teacherName: { type: String, default: '' },
+    deadline: { type: Date, required: true },
+    status: { type: String, enum: CHECKING_STATUS_VALUES, required: true, default: 'assigned' },
+    assignedBy: { type: String, required: true },
+    assignedByName: { type: String, default: '' },
+    assignedAt: { type: Date, required: true },
+    statusUpdatedAt: { type: Date, required: true },
+    statusUpdatedBy: { type: String, required: true },
+    reminders: {
+      before24hAt: { type: Date, default: null },
+      before3hAt: { type: Date, default: null },
+      overdueAt: { type: Date, default: null },
+    },
+  },
+  { _id: false },
+);
+
+const checkingHistorySchema = new Schema<ICheckingHistoryEntry>(
+  {
+    at: { type: Date, required: true },
+    action: {
+      type: String,
+      enum: ['assigned', 'reassigned', 'deadline_changed', 'status_changed', 'removed'],
+      required: true,
+    },
+    byId: { type: String, required: true },
+    byName: { type: String, default: '' },
+    teacherId: String,
+    teacherName: String,
+    previousTeacherId: String,
+    previousTeacherName: String,
+    deadline: Date,
+    previousDeadline: Date,
+    status: { type: String, enum: CHECKING_STATUS_VALUES },
+    previousStatus: { type: String, enum: CHECKING_STATUS_VALUES },
+  },
+  { _id: false },
+);
 
 const studentResultSchema = new Schema<IStudentResult>({
   studentId: {
@@ -126,6 +249,10 @@ const testResultSchema = new Schema<ITestResult>(
     assignedStudents: { type: [Schema.Types.ObjectId], ref: 'User', default: [] },
     notifiedUpcoming: { type: Boolean, default: false },
     resultsNotifiedStudentIds: { type: [String], default: [] },
+    resultsDeclaredAt: { type: Date, default: null },
+    note: { type: noteSchema, default: null },
+    checking: { type: checkingSchema, default: null },
+    checkingHistory: { type: [checkingHistorySchema], default: [] },
     createdBy: {
       type: String,
       required: true,
@@ -148,6 +275,14 @@ testResultSchema.index({ createdBy: 1, testDate: -1 });
 testResultSchema.index({ assignmentType: 1, assignedClasses: 1, testDate: -1 });
 testResultSchema.index({ assignmentType: 1, assignedBatches: 1, testDate: -1 });
 testResultSchema.index({ assignmentType: 1, assignedStudents: 1, testDate: -1 });
+// Admin list (newest first), its "declared this week" count, a teacher's
+// checking list, and the reminder job (open assignments by deadline). The
+// existing (legacy) database builds no index at boot:
+// scripts/offline-tests-backfill.ts --build-indexes creates these there.
+testResultSchema.index({ orgId: 1, testDate: -1, createdAt: -1 } as never);
+testResultSchema.index({ orgId: 1, resultsDeclaredAt: -1 } as never);
+testResultSchema.index({ orgId: 1, 'checking.teacherId': 1, 'checking.deadline': 1 } as never);
+testResultSchema.index({ orgId: 1, 'checking.status': 1, 'checking.deadline': 1 } as never);
 
 // Virtual for average performance (absent students excluded)
 testResultSchema.virtual('classAverage').get(function() {

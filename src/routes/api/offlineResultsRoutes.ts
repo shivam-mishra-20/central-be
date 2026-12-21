@@ -1,4 +1,4 @@
-import { requireStaffPermission, staffHolds } from '../../middlewares/requirePermission';
+import { isStaffAccount, requireStaffPermission, staffHolds } from '../../middlewares/requirePermission';
 import { Router, Request, Response } from 'express';
 import mongoose from 'mongoose';
 import { authMiddleware } from '../../middlewares/authMiddleware';
@@ -19,6 +19,24 @@ import {
   getLeaderboard,
   updateTestProperties,
 } from '../../controllers/offlineResultsController';
+import {
+  getAdminOptions,
+  getMyChecking,
+  listAdminTests,
+  removeTestChecking,
+  setCheckingStatus,
+  setTestChecking,
+  setTestNote,
+} from '../../controllers/offlineChecksController';
+import { requireAdminAccount, requirePermissionOrAssigned } from '../../services/offlineTests/access';
+
+/** Teachers and admins; what they may touch is checked in the handler. */
+function requireStaffAccount(req: Request, res: Response, next: () => void) {
+  if (!isStaffAccount((req as any).user)) {
+    return res.status(403).json({ message: 'You do not have permission to do this.', code: 'PERMISSION_DENIED' });
+  }
+  return next();
+}
 
 const router = Router();
 
@@ -38,10 +56,23 @@ const router = Router();
 // unless they are an admin.
 router.post('/tests', authMiddleware, requireStaffPermission('exams.create'), createTest);
 router.get('/tests', authMiddleware, requireStaffPermission('results.read'), getAllTests);
-router.get('/tests/:id', authMiddleware, requireStaffPermission('results.read'), getTestById);
+// The teacher assigned to check a test may open it and save its marks without
+// results.read / results.publish (services/offlineTests/access.ts).
+router.get('/tests/:id', authMiddleware, requirePermissionOrAssigned('results.read'), getTestById);
 router.put('/tests/:id', authMiddleware, requireStaffPermission('exams.update'), updateTestProperties);
-router.put('/tests/:id/results', authMiddleware, requireStaffPermission('results.publish'), updateTestResults);
+router.put('/tests/:id/results', authMiddleware, requirePermissionOrAssigned('results.publish'), updateTestResults);
 router.delete('/tests/:id', authMiddleware, requireStaffPermission('exams.delete'), deleteTest);
+
+// Admin: the list with its filters and counts, notes, checking assignments.
+router.get('/admin/tests', authMiddleware, requireStaffPermission('results.read'), requireAdminAccount, listAdminTests);
+router.get('/admin/options', authMiddleware, requireStaffPermission('results.read'), requireAdminAccount, getAdminOptions);
+router.put('/tests/:id/note', authMiddleware, requireStaffPermission('exams.update'), requireAdminAccount, setTestNote);
+router.put('/tests/:id/checking', authMiddleware, requireStaffPermission('exams.update'), requireAdminAccount, setTestChecking);
+router.delete('/tests/:id/checking', authMiddleware, requireStaffPermission('exams.update'), requireAdminAccount, removeTestChecking);
+
+// The assigned teacher (or an admin): status, and the teacher's own list.
+router.put('/tests/:id/checking/status', authMiddleware, requireStaffAccount, setCheckingStatus);
+router.get('/checking/mine', authMiddleware, requireStaffAccount, getMyChecking);
 
 // Student results routes
 router.get('/students/:studentId/results', authMiddleware, getStudentResults);
