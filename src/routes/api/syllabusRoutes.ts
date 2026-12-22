@@ -4,6 +4,7 @@ import Syllabus from '../../models/Syllabus';
 import User from '../../models/User';
 import { authMiddleware } from '../../middlewares/authMiddleware';
 import { instituteStudentFilter } from '../../utils/instituteAudience';
+import { hasAdminFeature } from '../../core/rbac/adminFeatures';
 
 const router = Router();
 
@@ -12,9 +13,11 @@ const router = Router();
  *
  * Teachers manage the syllabi they own. Admins may create syllabi — for
  * themselves or on behalf of a teacher — and manage any syllabus, since the
- * admin Syllabus Management screen lists every one of them.
+ * admin Syllabus Management screen lists every one of them. So may a teacher an
+ * admin gave "Syllabus for every teacher" to (core/rbac/adminFeatures.ts).
  */
-const isAdmin = (user: any) => user?.role === 'admin';
+const isAdmin = (user: any) =>
+  user?.role === 'admin' || hasAdminFeature(user, 'syllabus');
 const mayWrite = (user: any) => user?.role === 'teacher' || isAdmin(user);
 const ownsSyllabus = (syllabus: any, user: any) =>
   syllabus.teacherId === user.id ||
@@ -63,8 +66,9 @@ router.get('/', authMiddleware, async (req: Request, res: Response) => {
 
     let query: any = { isActive: true };
 
-    if (user.role === 'teacher') {
-      // Teachers see only their syllabi
+    if (user.role === 'teacher' && !isAdmin(user)) {
+      // Teachers see only their syllabi (one given every teacher's syllabus
+      // sees them all, as an admin does)
       query.$or = [
         { teacherId: user.id },
         { teacherId: user._id?.toString() },

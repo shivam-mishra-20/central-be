@@ -74,6 +74,15 @@ export async function staffHolds(req: Request, ...required: (Permission | string
   return holds(req, ...required);
 }
 
+/** Staff account AND any one of the listed permissions — for checks made inside a handler. */
+export async function staffHoldsAny(
+  req: Request,
+  ...accepted: (Permission | string)[]
+): Promise<boolean> {
+  if (!isStaffAccount((req as AuthedRequest).user)) return false;
+  return holdsAny(req, ...accepted);
+}
+
 function denied(res: Response, required: string[]) {
   return res.status(403).json({
     message: 'You do not have permission to do this.',

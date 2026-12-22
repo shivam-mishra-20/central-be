@@ -29,7 +29,7 @@
 
 import { Router, type Request, type Response } from 'express';
 import { authMiddleware } from '../../middlewares/authMiddleware';
-import { requireStaffPermission, staffHolds } from '../../middlewares/requirePermission';
+import { requireStaffAnyPermission, staffHolds } from '../../middlewares/requirePermission';
 import { TenantContextMissing } from '../../core/tenancy';
 import { agtsAttemptLimiter, agtsRegisterLimiter, publicFormLimiter } from '../../middlewares/rateLimiter';
 import {
@@ -194,7 +194,9 @@ router.get('/shared/:token', noStore, async (req, res) => {
 
 // ── Staff ───────────────────────────────────────────────────────────────────
 
-const staff = [authMiddleware, requireStaffPermission('enquiries.manage'), noStore];
+// `enquiries.manage`, or a teacher an admin gave the Admissions desk to
+// (core/rbac/adminFeatures.ts).
+const staff = [authMiddleware, requireStaffAnyPermission('enquiries.manage', 'feature:admissions'), noStore];
 
 router.get('/admin/leads', ...staff, async (req, res) => {
   try {

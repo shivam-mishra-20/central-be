@@ -26,7 +26,7 @@ import {
   type Outgoing,
 } from '../services/offlineTests/checking';
 import {
-  isAdminAccount,
+  isOfflineTestsAdmin,
   isAssignedTeacher,
 } from '../services/offlineTests/access';
 import {
@@ -227,7 +227,7 @@ export const setCheckingStatus = async (req: Request, res: Response) => {
     const test = await loadTest(req, res);
     if (!test) return;
     const checkable = test as unknown as CheckableTest;
-    if (!isAdminAccount(user) && !isAssignedTeacher(user, checkable)) {
+    if (!isOfflineTestsAdmin(user) && !isAssignedTeacher(user, checkable)) {
       return res.status(403).json({
         message:
           'Only the teacher assigned to check this test, or an admin, can update its status.',

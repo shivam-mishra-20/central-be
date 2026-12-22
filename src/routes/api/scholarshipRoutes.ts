@@ -33,7 +33,10 @@ import {
   testResultsCtrl,
 } from '../../controllers/agatAdminController';
 import { authMiddleware, optionalAuthMiddleware } from '../../middlewares/authMiddleware';
-import { requireStaffPermission } from '../../middlewares/requirePermission';
+import {
+  requireStaffAnyPermission,
+  requireStaffPermission,
+} from '../../middlewares/requirePermission';
 import { agtsRegisterLimiter } from '../../middlewares/rateLimiter';
 
 /**
@@ -52,7 +55,11 @@ import { agtsRegisterLimiter } from '../../middlewares/rateLimiter';
  */
 const router = Router();
 
-const candidates = [authMiddleware, requireStaffPermission('enquiries.manage')];
+// `enquiries.manage`, or a teacher an admin gave AGAT Tests to (core/rbac/adminFeatures.ts).
+const candidates = [
+  authMiddleware,
+  requireStaffAnyPermission('enquiries.manage', 'feature:agat'),
+];
 
 // Public routes (no authentication required)
 router.post('/attempts', agtsRegisterLimiter, createAttemptCtrl);

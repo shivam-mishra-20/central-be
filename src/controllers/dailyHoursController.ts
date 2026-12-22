@@ -9,6 +9,7 @@
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import { buildDailyHoursReport, parseDateOnly, toYMD } from '../services/dailyHoursService';
+import { hasAdminFeature } from '../core/rbac/adminFeatures';
 
 /** A quarter of days is the most this report renders usefully in one page. */
 const MAX_RANGE_DAYS = 92;
@@ -49,7 +50,10 @@ class DailyHoursController {
   public static async getReport(req: Request, res: Response): Promise<void> {
     try {
       const authUser = (req as any).user;
-      const isAdmin = authUser?.role === 'admin';
+      // An admin, or a teacher an admin gave the Teacher Report to.
+      const isAdmin =
+        authUser?.role === 'admin' ||
+        hasAdminFeature(authUser, 'teacherReport');
 
       const range = resolveRange(req.query);
       if ('error' in range) {

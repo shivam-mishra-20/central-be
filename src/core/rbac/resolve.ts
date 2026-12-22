@@ -31,10 +31,17 @@
  * has been told and it is switched over (scripts/teacher-defaults.ts). An
  * account with no organization — the existing system — is always on the legacy
  * list, and nothing is looked up for it.
+ *
+ * ── Admin features granted to a teacher ─────────────────────────────────────
+ * On top of either source, a teacher's staff-access grants (core/rbac/
+ * adminFeatures.ts) add their features' permissions and `feature:<key>`
+ * markers. Only for an account whose own role is teacher; for anyone else the
+ * stored grants are ignored.
  */
 
 import { withoutTenantScope } from '../tenancy/context';
 import { orgStateOf } from '../tenancy/orgState';
+import { accessFromGrants } from './adminFeatures';
 import {
   LEGACY_ROLE_PERMISSIONS,
   permissionsForLegacyRole,
@@ -78,10 +85,15 @@ export async function resolveUserPermissions(user: {
   _id?: unknown;
   id?: unknown;
   role?: string | null;
+  /** The account's own role, when `role` has been narrowed by custom roles. */
+  accountRole?: string | null;
   roleIds?: unknown[] | null;
   orgId?: string | null;
+  /** Staff-access grants (core/rbac/adminFeatures.ts); only a teacher's count. */
+  adminFeatures?: unknown;
 }): Promise<ResolvedAccess> {
   const roleIds = (user.roleIds ?? []).filter(Boolean);
+  const granted = accessFromGrants(user);
 
   if (roleIds.length > 0) {
     const roles = (await withoutTenantScope('rbac:resolve-roles', async () => {
@@ -103,6 +115,7 @@ export async function resolveUserPermissions(user: {
     const teacherPermissions = await teacherPermissionsIn(user.orgId);
     const permissions = new Set<string>();
     for (const role of own) for (const p of permissionsOfRole(role, teacherPermissions)) permissions.add(p);
+    for (const p of granted) permissions.add(p);
 
     return { permissions, source: 'roles', roleNames: own.map((r) => r.name), teacherPermissions };
   }
@@ -110,7 +123,7 @@ export async function resolveUserPermissions(user: {
   const legacy = user.role === 'teacher' ? await teacherPermissionsIn(user.orgId) : permissionsForLegacyRole(user.role);
   if (legacy.length > 0) {
     return {
-      permissions: new Set<string>(legacy as string[]),
+      permissions: new Set<string>([...(legacy as string[]), ...granted]),
       source: 'legacy-role',
       roleNames: [String(user.role)],
     };

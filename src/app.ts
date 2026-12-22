@@ -9,6 +9,7 @@ import publicContentRoutes from './routes/api/publicContentRoutes';
 import publicTestRoutes from './routes/api/publicTestRoutes';
 import publicTestAdminRoutes from './routes/api/publicTestAdminRoutes';
 import userRoutes from './routes/api/userRoutes';
+import staffAccessRoutes from './routes/api/staffAccessRoutes';
 import parentRoutes from './routes/api/parentRoutes';
 import guardianLinkRoutes from './routes/api/guardianLinkRoutes';
 import orgAdminRoutes from './routes/api/orgAdminRoutes';
@@ -430,6 +431,8 @@ app.use('/api/public', publicContentRoutes); // Guest + learner content discover
 app.use('/api/public', publicTestRoutes); // Guest + learner assessment discovery (browse-only)
 app.use('/api/admin-assessments', publicTestAdminRoutes); // Staff authoring for public tests
 app.use('/api/users', userRoutes);
+// Which admin features each teacher may use; admins only (roles.read / roles.update).
+app.use('/api/staff-access', staffAccessRoutes);
 app.use('/api/parent', parentRoutes); // Parent-scoped: verified wards only
 app.use('/api/guardian-links', guardianLinkRoutes); // Org admins review parent links
 // An institute's admins manage their OWN organization. Platform only: the

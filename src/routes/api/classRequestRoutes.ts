@@ -1,4 +1,4 @@
-import { requireStaffPermission } from '../../middlewares/requirePermission';
+import { requireStaffAnyPermission } from '../../middlewares/requirePermission';
 import { Router, Request, Response } from 'express';
 import {
   authMiddleware,
@@ -149,7 +149,8 @@ router.get('/mine', authMiddleware, async (req: Request, res: Response) => {
 router.get(
   '/',
   authMiddleware,
-  requireStaffPermission('enquiries.manage'),
+  // Or a teacher an admin gave Class Requests to (core/rbac/adminFeatures.ts).
+  requireStaffAnyPermission('enquiries.manage', 'feature:classRequests'),
   async (req: Request, res: Response) => {
     try {
       const result = await listClassRequests({
@@ -176,7 +177,8 @@ router.get(
 router.patch(
   '/:id/status',
   authMiddleware,
-  requireStaffPermission('enquiries.manage'),
+  // Or a teacher an admin gave Class Requests to (core/rbac/adminFeatures.ts).
+  requireStaffAnyPermission('enquiries.manage', 'feature:classRequests'),
   async (req: Request, res: Response) => {
     try {
       const reviewerId = (req as Request & { user?: { id: string } }).user?.id;
@@ -207,7 +209,8 @@ router.patch(
 router.delete(
   '/:id',
   authMiddleware,
-  requireStaffPermission('enquiries.manage'),
+  // Or a teacher an admin gave Class Requests to (core/rbac/adminFeatures.ts).
+  requireStaffAnyPermission('enquiries.manage', 'feature:classRequests'),
   async (req: Request, res: Response) => {
     try {
       const removed = await deleteClassRequest(req.params.id);

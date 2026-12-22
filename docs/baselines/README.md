@@ -194,6 +194,18 @@ personal link; admissionApplicationLimiter) and `GET /registration/:registration
 `POST /admin/leads/:leadId/enrol` additionally checks `students.create` inside
 the handler. The existing `/api/agts` routes are unchanged.
 
+## The contract diff, 2026-12-21 → 2026-12-22 (staff access)
+
+`api-contract-2026-12-22.txt`, 795 → 798: **3 additions, no removals or
+alterations**, all under the new `/api/staff-access` mount — the admin screen
+that grants teachers admin features (core/rbac/adminFeatures.ts). `GET
+/features` and `GET /teachers` are `authMiddleware` +
+`requireStaffPermission('roles.read')`; `PUT /teachers/:id` needs `roles.update`
+(the parser prints the first guard only). Existing routes kept their paths; the
+enquiry, admissions, AGAT-results and class-request guards now also accept the
+matching `feature:<key>` marker (`requireStaffAnyPermission`), which the
+legacy role bridge never grants, so `safety:permission-equivalence` is unchanged.
+
 ## Re-checking
 
 ```

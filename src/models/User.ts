@@ -88,6 +88,12 @@ export interface IUser extends Document {
    * string — see core/rbac/resolve.ts.
    */
   roleIds?: unknown[];
+  /**
+   * Admin features an administrator has granted this teacher (Staff access).
+   * Keys from core/rbac/adminFeatures.ts; ignored on any account that is not a
+   * teacher. Absent on every account until an admin grants something.
+   */
+  adminFeatures?: string[];
   /** Bumped to revoke every outstanding token for this user. */
   tokenVersion?: number;
   accountType?: AccountType;
@@ -158,6 +164,9 @@ const userSchema = new Schema<IUser>({
   // Additive: absent on all 158 existing accounts, which keeps them on the
   // legacy-role permission mapping and therefore behaving exactly as today.
   roleIds: [{ type: Schema.Types.ObjectId, ref: 'Role' }],
+  // Additive, like roleIds: no default, so no existing document changes until
+  // an administrator grants a teacher something (routes/api/staffAccessRoutes).
+  adminFeatures: { type: [String], default: undefined },
   tokenVersion: { type: Number, default: 0 },
   // Defaults to INSTITUTE_STUDENT so any account created by an existing code
   // path (admin creation, institute registration, firebase sync) stays inside

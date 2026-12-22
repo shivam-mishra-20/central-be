@@ -376,7 +376,7 @@ export const authMiddleware = async (req: Request, res: Response, next: NextFunc
     const User = require('../models/User').default;
     const user = await withoutTenantScope('auth:principal', async () =>
       User.findById(decoded.id)
-        .select('name role email classLevel batch firebaseUid status roleIds orgId accountType tokenVersion archivedAt')
+        .select('name role email classLevel batch firebaseUid status roleIds orgId accountType tokenVersion archivedAt adminFeatures')
         .lean(),
     );
     
@@ -400,6 +400,9 @@ export const authMiddleware = async (req: Request, res: Response, next: NextFunc
       // hand a deliberately narrow custom role its old blanket permissions.
       roleIds: (user as any).roleIds,
       orgId: (user as any).orgId,
+      // Staff-access grants: read by resolveUserPermissions and hasAdminFeature,
+      // and only ever honoured for a teacher (core/rbac/adminFeatures.ts).
+      adminFeatures: (user as any).adminFeatures,
     };
     if ((req as unknown as { user: { role?: string } }).user.role === 'parent' && !parentMayReach(req.originalUrl || req.url)) {
       return res.status(403).json({
@@ -495,7 +498,7 @@ export const optionalAuthMiddleware = async (
     // Unscoped, by the signed id — see authMiddleware.
     const user = await withoutTenantScope('auth:principal', async () =>
       User.findById(decoded.id)
-        .select('name role email classLevel batch firebaseUid status roleIds orgId accountType tokenVersion archivedAt')
+        .select('name role email classLevel batch firebaseUid status roleIds orgId accountType tokenVersion archivedAt adminFeatures')
         .lean(),
     );
 
@@ -535,6 +538,7 @@ export const optionalAuthMiddleware = async (
         status: (user as any).status,
         roleIds: (user as any).roleIds,
         orgId: principal?.kind === 'tenant' ? principal.orgId : (user as any).orgId,
+        adminFeatures: (user as any).adminFeatures,
       };
       try {
         await applyAccess(req, user as Record<string, unknown>, principal?.kind === 'tenant' ? principal.orgId : null);

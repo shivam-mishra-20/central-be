@@ -1,7 +1,9 @@
 /**
  * Who may do what with an offline test.
  *
- *   admin account      everything, on every test of the organization
+ *   admin account      everything, on every test of the organization (and a
+ *                      teacher an admin gave Offline Tests to: see
+ *                      core/rbac/adminFeatures.ts)
  *   the creator        read, edit, enter marks, delete (as before)
  *   assigned teacher   read the test and enter marks on it, and update the
  *                      checking status, even without results.read /
@@ -16,15 +18,26 @@ import type { NextFunction, Request, Response } from 'express';
 import mongoose from 'mongoose';
 import TestResult from '../../models/TestResult';
 import { holds, isStaffAccount } from '../../middlewares/requirePermission';
+import { hasAdminFeature } from '../../core/rbac/adminFeatures';
 
 interface RequestUser {
   id?: string;
   role?: string;
   accountRole?: string;
+  adminFeatures?: unknown;
 }
 
 export function isAdminAccount(user: RequestUser | undefined): boolean {
   return String(user?.accountRole ?? user?.role ?? '') === 'admin';
+}
+
+/**
+ * Runs the offline tests as an admin does: an admin account, or a teacher an
+ * admin gave the Offline Tests feature to. Everything below that an admin may
+ * do, they may do.
+ */
+export function isOfflineTestsAdmin(user: RequestUser | undefined): boolean {
+  return isAdminAccount(user) || hasAdminFeature(user, 'offlineTests');
 }
 
 export function isAssignedTeacher(
@@ -51,7 +64,7 @@ export function canManageTest(
   user: RequestUser | undefined,
   test: { createdBy?: unknown },
 ): boolean {
-  return isAdminAccount(user) || isCreator(user, test);
+  return isOfflineTestsAdmin(user) || isCreator(user, test);
 }
 
 /** Open the test and save its marks: also the teacher assigned to check it. */
@@ -71,7 +84,8 @@ export function forViewer<T extends object>(
   test: T,
 ): T {
   const assigned = test as { checking?: { teacherId?: unknown } | null };
-  if (isAdminAccount(user) || isAssignedTeacher(user, assigned)) return test;
+  if (isOfflineTestsAdmin(user) || isAssignedTeacher(user, assigned))
+    return test;
   return { ...test, checking: null, checkingHistory: [] };
 }
 
@@ -111,14 +125,14 @@ export function requirePermissionOrAssigned(permission: string) {
   };
 }
 
-/** Admin accounts only (on top of the permission guard on the route). */
+/** Admins (and teachers given Offline Tests), on top of the route's permission guard. */
 export function requireAdminAccount(
   req: Request,
   res: Response,
   next: NextFunction,
 ) {
   const user = (req as Request & { user?: RequestUser }).user;
-  if (!isAdminAccount(user)) {
+  if (!isOfflineTestsAdmin(user)) {
     return res
       .status(403)
       .json({ message: 'Only an admin can do this.', code: 'ADMIN_ONLY' });

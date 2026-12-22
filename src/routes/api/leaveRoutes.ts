@@ -1,5 +1,6 @@
 import { requireTenantScope } from '../../core/tenancy';
 import { staffHolds } from '../../middlewares/requirePermission';
+import { hasAdminFeature } from '../../core/rbac/adminFeatures';
 import { Router, Request, Response } from 'express';
 import Leave from '../../models/Leave';
 import User from '../../models/User';
@@ -34,7 +35,15 @@ router.get('/', authMiddleware, async (req: Request, res: Response) => {
     // Everyone sees their own leave; only someone who decides leave sees the
     // whole institute's. This used to narrow teachers alone, so a student (or
     // a narrowed custom role) could list every teacher's leave.
-    if (!(await staffHolds(req, 'leaves.approve'))) {
+    //
+    // The Teacher Report reads everyone's leave too, and asks for it with
+    // `scope=all`: a teacher given that report (core/rbac/adminFeatures.ts)
+    // gets the whole list there, and still only their own on their leave page.
+    const readsAll =
+      (await staffHolds(req, 'leaves.approve')) ||
+      (req.query.scope === 'all' &&
+        (await staffHolds(req, 'feature:teacherReport')));
+    if (!readsAll) {
       query.$or = [
         { teacherId: user.id },
         { teacherId: user._id?.toString() },
@@ -316,7 +325,8 @@ router.delete('/:leaveId', authMiddleware, async (req: Request, res: Response) =
       leave.teacherId === user._id?.toString() ||
       leave.teacherId === user.firebaseUid;
 
-    if (user.role === 'teacher') {
+    // A teacher given Leave approvals manages every record, as an admin does.
+    if (user.role === 'teacher' && !hasAdminFeature(user, 'leaves')) {
       if (!isOwnLeave) {
         return res.status(403).json({ error: 'Not authorized to delete this leave' });
       }

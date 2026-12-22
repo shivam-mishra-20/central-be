@@ -9,6 +9,7 @@ import { grantSession, sessionRefusalFor, wantsRefreshSession } from '../core/au
 import { serviceRealm } from '../core/realm/realm';
 import { currentOrgId, runWithTenant } from '../core/tenancy/context';
 import { logAudit } from '../utils/logger';
+import { grantedFeatures } from '../core/rbac/adminFeatures';
 import {
   RegistrationRefused,
   orgIdForApplication,
@@ -368,6 +369,7 @@ export const login = async (req: Request, res: Response) => {
           // The institute-issued roll number, as the long-lived branch below
           // returns it — the mobile app shows it, and now signs in this way.
           empCode: (user as { empCode?: string }).empCode,
+          adminFeatures: grantedFeatures(user as never),
         },
       });
     }
@@ -388,6 +390,10 @@ export const login = async (req: Request, res: Response) => {
         phone: (user as any).phone,
         empCode: (user as any).empCode,
         registrationSource: (user as any).registrationSource,
+        // Admin features an administrator granted this teacher (Staff access);
+        // always [] for anyone else. The website shows those parts of its
+        // admin panel; the API enforces them on its own.
+        adminFeatures: grantedFeatures(user as never),
         // ── Additive only ────────────────────────────────────────────────────
         // Existing clients ignore these two fields; new clients use them to
         // decide which experience to enter. `accountType` falls back to
@@ -417,7 +423,7 @@ export const me = async (req: Request, res: Response) => {
   try {
     const current = (req as any).user as { id: string; role?: string } | undefined;
     if (!current) return res.status(401).json({ message: 'Unauthorized' });
-    const user = await User.findById(current.id).select('name email role classLevel batch firebaseUid profileImage phone empCode bio status registrationSource accountType learnerProfile');
+    const user = await User.findById(current.id).select('name email role classLevel batch firebaseUid profileImage phone empCode bio status registrationSource accountType learnerProfile adminFeatures');
     if (!user) return res.status(404).json({ message: 'User not found' });
     res.json({ 
       _id: user._id, 
@@ -434,6 +440,7 @@ export const me = async (req: Request, res: Response) => {
       empCode: (user as any).empCode, 
       bio: (user as any).bio,
       registrationSource: (user as any).registrationSource,
+      adminFeatures: grantedFeatures(user as never),
       // Additive, mirroring the login response — lets a resumed session pick up
       // an onboarding step that was completed on another device.
       accountType: (user as any).accountType || 'INSTITUTE_STUDENT',

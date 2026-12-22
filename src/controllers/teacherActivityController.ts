@@ -19,6 +19,7 @@
 
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';
+import { hasAdminFeature } from '../core/rbac/adminFeatures';
 import { parseDateOnly, toYMD } from '../services/dailyHoursService';
 import {
   ACTIVITY_SOURCES,
@@ -68,7 +69,9 @@ function resolveScope(
   req: Request
 ): { userId: string | null; isAdmin: boolean } | { error: string } {
   const authUser = (req as any).user;
-  const isAdmin = authUser?.role === 'admin';
+  // An admin, or a teacher an admin gave the Teacher Report to.
+  const isAdmin =
+    authUser?.role === 'admin' || hasAdminFeature(authUser, 'teacherReport');
 
   if (!isAdmin) return { userId: String(authUser.id), isAdmin: false };
 

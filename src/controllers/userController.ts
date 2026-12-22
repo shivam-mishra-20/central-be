@@ -426,6 +426,10 @@ export const adminUpdateUser = async (req: Request, res: Response) => {
 			if (!['teacher', 'student', 'admin'].includes(role)) {
 				return res.status(400).json({ message: 'Role must be one of admin, teacher, or student' });
 			}
+			// Admin features are granted to a teacher (Staff access); an account
+			// that stops being a teacher loses them, rather than getting them
+			// back unseen if it is ever made a teacher again.
+			if (role !== 'teacher' && (user as any).adminFeatures?.length) (user as any).adminFeatures = [];
 			user.role = role;
 		}
 

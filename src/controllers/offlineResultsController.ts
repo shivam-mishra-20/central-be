@@ -10,7 +10,7 @@ import {
   canManageTest,
   canWorkOnTest,
   forViewer,
-  isAdminAccount,
+  isOfflineTestsAdmin,
   isAssignedTeacher,
 } from '../services/offlineTests/access';
 import {
@@ -41,7 +41,7 @@ import { actorOf, presentChecking } from './offlineChecksController';
  */
 async function applyAdminExtras(req: Request, test: any): Promise<Outgoing[]> {
   const user = (req as any).user;
-  if (!isAdminAccount(user)) return [];
+  if (!isOfflineTestsAdmin(user)) return [];
   const body = req.body ?? {};
   const actor = await actorOf(req);
   if (body.note !== undefined) applyNote(test, body.note, actor);
@@ -242,7 +242,7 @@ export const getAllTests = async (req: Request, res: Response) => {
     const query: any = {};
     // Staff only (route guard). A teacher lists the tests they created and the
     // ones they are assigned to check; an admin account lists all.
-    if (!isAdminAccount(authUser)) {
+    if (!isOfflineTestsAdmin(authUser)) {
       query.$or = [{ createdBy: String(authUser.id) }, { 'checking.teacherId': String(authUser.id) }];
     }
     if (className) query.class = className;

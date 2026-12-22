@@ -1,5 +1,5 @@
 import { requireLegacyDataOwner } from '../../middlewares/orgScopeGates';
-import { requireStaffPermission } from '../../middlewares/requirePermission';
+import { requireStaffAnyPermission, requireStaffPermission } from '../../middlewares/requirePermission';
 import { Router, Request, Response } from 'express';
 import { authMiddleware} from '../../middlewares/authMiddleware';
 import User from '../../models/User';
@@ -383,7 +383,8 @@ router.get('/admin/by-date', authMiddleware, requireStaffPermission('attendance.
 router.get('/admin/summary', authMiddleware, requireStaffPermission('attendance.manage'), AttendanceController.getAdminSummary);
 router.get('/admin/export', authMiddleware, requireStaffPermission('attendance.manage'), AttendanceController.getAdminExport);
 router.get('/admin/deduction-summary', authMiddleware, requireStaffPermission('attendance.manage'), AttendanceController.getAdminDeductionSummary);
-router.get('/admin/user/:userId', authMiddleware, requireStaffPermission('attendance.manage'), AttendanceController.getAdminUserAttendance);
+// Also read by the Teacher Report, so a teacher given it may open one person's record.
+router.get('/admin/user/:userId', authMiddleware, requireStaffAnyPermission('attendance.manage', 'feature:teacherReport'), AttendanceController.getAdminUserAttendance);
 
 // Auto-sync: Trigger immediate sync from start of month to today
 import AttendanceCron from '../../services/AttendanceCron';

@@ -44,7 +44,7 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import multer from 'multer';
 import User from '../../models/User';
 import { authMiddleware } from '../../middlewares/authMiddleware';
-import { requireStaffPermission, staffHolds } from '../../middlewares/requirePermission';
+import { requireStaffAnyPermission, requireStaffPermission, staffHolds } from '../../middlewares/requirePermission';
 import { admissionApplicationLimiter, admissionLookupLimiter, publicFormLimiter } from '../../middlewares/rateLimiter';
 import { TenantContextMissing, requireTenantScope } from '../../core/tenancy';
 import { preservingTenantContextOn } from '../../core/tenancy/requestContext';
@@ -241,7 +241,9 @@ router.get('/test-dates', async (_req, res) => {
 
 // ── Staff ───────────────────────────────────────────────────────────────────
 
-const staff = [authMiddleware, requireStaffPermission('enquiries.manage'), noStore];
+// `enquiries.manage`, or a teacher an admin gave the Admissions desk to
+// (core/rbac/adminFeatures.ts). Deleting a family still needs `enquiries.delete`.
+const staff = [authMiddleware, requireStaffAnyPermission('enquiries.manage', 'feature:admissions'), noStore];
 
 const sessionOf = (value: unknown) => (isValidSession(value) ? String(value) : currentAdmissionSession());
 

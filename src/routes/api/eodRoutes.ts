@@ -1,5 +1,5 @@
 import { requireTenantScope } from '../../core/tenancy';
-import { staffHolds } from '../../middlewares/requirePermission';
+import { staffHolds, staffHoldsAny } from '../../middlewares/requirePermission';
 import { Router, Request, Response } from 'express';
 import EOD from '../../models/EOD';
 import User from '../../models/User';
@@ -399,7 +399,9 @@ router.post('/admin/send-reminder', authMiddleware, async (req: AuthRequest, res
 // GET - Get all EODs (Admin only)
 router.get('/admin/all', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
-    if (!(await staffHolds(req, 'eod.review'))) {
+    // Reading only: also a teacher given the Teacher Report or every teacher's
+    // class reports (core/rbac/adminFeatures.ts). Reviewing still needs eod.review.
+    if (!(await staffHoldsAny(req, 'eod.review', 'feature:teacherReport', 'feature:classReports'))) {
       return res.status(403).json({ error: 'Admin access required' });
     }
 
