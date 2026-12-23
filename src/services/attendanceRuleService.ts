@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import AttendanceRule, { IAttendanceRule, UserType } from '../models/AttendanceRule';
+import { minutesToSlot, nowMinutesIST } from '../utils/istDate';
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -290,6 +291,37 @@ export async function getEffectiveRulesBulk(
 export interface WorkedTime {
   netMinutes: number;
   fullDayMinutes: number;
+}
+
+/**
+ * The lunch of a day of four punches, for every list that shows a day's in and
+ * out: the 2nd punch starts it and the 3rd ends it (services/attendance/
+ * computeDay.ts). Times are "HH:MM" in IST.
+ *
+ * `fourPunch` is false for a record with no stored day (a student, an institute
+ * on two punches, a date before four punches began), so a screen can tell "no
+ * lunch punches" from "not counted in four punches".
+ */
+export interface LunchTimes {
+  fourPunch: boolean;
+  lunchStart: string | null;
+  lunchEnd: string | null;
+}
+
+const istClock = (value: unknown): string | null =>
+  value ? minutesToSlot(nowMinutesIST(new Date(value as string))) : null;
+
+export function lunchTimesOf(
+  day:
+    | { dateKey?: unknown; lunchStart?: unknown; lunchEnd?: unknown }
+    | null
+    | undefined,
+): LunchTimes {
+  return {
+    fourPunch: Boolean(day?.dateKey),
+    lunchStart: istClock(day?.lunchStart),
+    lunchEnd: istClock(day?.lunchEnd),
+  };
 }
 
 /**
