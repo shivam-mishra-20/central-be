@@ -206,6 +206,18 @@ enquiry, admissions, AGAT-results and class-request guards now also accept the
 matching `feature:<key>` marker (`requireStaffAnyPermission`), which the
 legacy role bridge never grants, so `safety:permission-equivalence` is unchanged.
 
+## The contract diff, 2026-12-22 → 2026-12-26 (security fixes)
+
+`api-contract-2026-12-26.txt`, 798 → 798: **no additions, no removals, 4
+guards tightened.**
+
+- `POST /api/auth/login` also counts wrong passwords per network and per
+  account (`loginNetworkLimiter`, `loginAccountLimiter`).
+- `POST /api/homework/:id/upload`, `POST /api/materials/upload` and
+  `PUT /api/materials/:materialId/upload` check for an admin or a teacher
+  before the file is read. The handlers already refused everyone else, after
+  taking the whole file.
+
 ## Re-checking
 
 ```
