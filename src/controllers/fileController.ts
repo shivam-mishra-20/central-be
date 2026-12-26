@@ -18,8 +18,8 @@ import mongoose from 'mongoose';
 import Doubt from '../models/Doubt';
 import { canAccessDoubt, type DoubtViewerRole } from '../services/doubtService';
 
-// Allowed MIME types
-const ALLOWED_MIME_TYPES = [
+/** What may be attached to a doubt. */
+export const ALLOWED_MIME_TYPES = [
   'image/jpeg',
   'image/png',
   'image/webp',
@@ -31,9 +31,9 @@ const MAX_FILE_SIZE = 10 * 1024 * 1024;
 
 interface AuthRequest extends Request {
   user?: {
-    _id: string;
-    role: string;
-    id: string;
+    _id?: unknown;
+    role?: string;
+    id?: unknown;
   };
 }
 
@@ -45,7 +45,7 @@ interface AuthRequest extends Request {
  * authorized through the doubt that references it — so the doubt id alone, or
  * a file id, must grant nothing.
  */
-async function callerCanReadDoubt(req: AuthRequest, doubtId: unknown): Promise<boolean> {
+export async function callerCanReadDoubt(req: AuthRequest, doubtId: unknown): Promise<boolean> {
   const id = String(req.user?._id || req.user?.id || '');
   const role = req.user?.role;
   if (!id || (role !== 'student' && role !== 'teacher' && role !== 'admin')) return false;
@@ -102,6 +102,9 @@ export const uploadDoubtFile = async (req: AuthRequest, res: Response) => {
     if (!doubtId) {
       return res.status(400).json({ error: 'doubtId is required' });
     }
+    if (!(await callerCanReadDoubt(req, doubtId))) {
+      return res.status(403).json({ error: 'You do not have access to this conversation' });
+    }
 
     // Generate unique filename
     const timestamp = Date.now();
@@ -132,7 +135,7 @@ export const uploadDoubtFile = async (req: AuthRequest, res: Response) => {
       fileName: file.originalname,
       fileType: file.mimetype,
       fileSize: file.size,
-      uploadedBy: new mongoose.Types.ObjectId(req.user?._id || req.user?.id),
+      uploadedBy: new mongoose.Types.ObjectId(String(req.user?._id || req.user?.id)),
       relatedDoubtId: new mongoose.Types.ObjectId(doubtId),
       relatedMessageId: messageId || undefined,
     });
@@ -253,11 +256,8 @@ export const deleteDoubtFile = async (req: AuthRequest, res: Response) => {
     // Check if user is authorized (file owner or admin OF THIS ORGANIZATION —
     // the row is already scoped, so `role === 'admin'` can no longer reach
     // across the tenant boundary).
-    if (
-      fileMetadata.uploadedBy.toString() !== req.user?._id &&
-      fileMetadata.uploadedBy.toString() !== req.user?.id &&
-      req.user?.role !== 'admin'
-    ) {
+    const callerId = String(req.user?._id || req.user?.id || '');
+    if (fileMetadata.uploadedBy.toString() !== callerId && req.user?.role !== 'admin') {
       return res
         .status(403)
         .json({ error: 'Unauthorized to delete this file' });
@@ -343,7 +343,6 @@ export const getDoubtFiles = async (req: AuthRequest, res: Response) => {
 export const generateUploadUrl = async (req: AuthRequest, res: Response) => {
   try {
     const { fileName, fileType, doubtId, messageId } = req.body;
-    const userId = req.user?._id || req.user?.id;
 
     if (!fileName || !fileType || !doubtId) {
       return res
@@ -357,6 +356,10 @@ export const generateUploadUrl = async (req: AuthRequest, res: Response) => {
         error: 'Invalid file type',
         message: 'Only JPEG, PNG, WEBP images and PDF files are allowed',
       });
+    }
+
+    if (!(await callerCanReadDoubt(req, doubtId))) {
+      return res.status(403).json({ error: 'You do not have access to this conversation' });
     }
 
     // ── Same place, and the same privacy, as `/upload` ──────────────────

@@ -1,7 +1,7 @@
 /**
  * A storage bucket that records instead of storing.
  *
- * Stands in for src/config/firebase.ts, so a suite can drive the REAL routes
+ * Stands in for the two modules that reach Firebase, so a suite can drive the REAL routes
  * that upload, sign and delete files with no Firebase and no network, and then
  * look at which paths were touched. Import it after scheduleRouteHarness and
  * before requiring any router.
@@ -52,10 +52,19 @@ const bucket = {
 
 const storage = { bucket: () => bucket };
 const admin: any = { apps: [{}], storage: () => storage };
-const modulePath = require.resolve('../../src/config/firebase');
-require.cache[modulePath] = {
-  id: modulePath,
-  filename: modulePath,
-  loaded: true,
-  exports: { __esModule: true, default: admin, admin, storage, bucket },
-} as any;
+
+/** Answer `require(path)` with these exports. */
+function replaceModule(path: string, exports: any): void {
+  const modulePath = require.resolve(path);
+  require.cache[modulePath] = {
+    id: modulePath,
+    filename: modulePath,
+    loaded: true,
+    exports: { __esModule: true, ...exports },
+  } as any;
+}
+
+replaceModule('../../src/config/firebase', { default: admin, admin, storage, bucket });
+// The storage service signs and downloads through the SDK itself. Only storage
+// is here: a test that reaches for sign-in or Firestore still fails.
+replaceModule('firebase-admin', admin);

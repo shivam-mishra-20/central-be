@@ -5,6 +5,8 @@ import { messageLimiter, uploadLimiter } from '../../middlewares/rateLimiter';
 import { IUser } from '../../models/User';
 import { upload } from '../../middlewares/upload';
 import { 
+  ALLOWED_MIME_TYPES,
+  callerCanReadDoubt,
   uploadDoubtFile, 
   getFileSignedUrl, 
   deleteDoubtFile, 
@@ -20,7 +22,7 @@ import {
 } from '../../core/storage/serialize';
 import SocketService from '../../services/SocketService';
 import { createAndSendNotification } from '../../services/notificationService';
-import { currentOrgId, legacyStorageCompatEnabled } from '../../core/tenancy';
+import { currentOrgId, legacyStorageCompatEnabled, tenantScope } from '../../core/tenancy';
 import {
   isDoubtFolderPath,
   isLegacyNamespacePath,
@@ -37,6 +39,12 @@ import {
   type DoubtViewer,
   type DoubtViewerRole,
 } from '../../services/doubtService';
+
+import {
+  AttachmentRefused,
+  attachmentsForMessage,
+  filesToDelete,
+} from '../../services/doubtAttachments';
 
 interface AuthRequest extends Request {
   user?: IUser & { _id: any };
@@ -184,6 +192,12 @@ router.post('/save-file-metadata', authMiddleware, uploadLimiter, async (req: Au
     if (!fileName || !fileType || !doubtId || !storagePath) {
       return res.status(400).json({ error: 'Missing required fields' });
     }
+    if (!ALLOWED_MIME_TYPES.includes(fileType)) {
+      return res.status(422).json({ error: 'Only JPEG, PNG, WEBP images and PDF files are allowed' });
+    }
+    if (!(await callerCanReadDoubt(req, doubtId))) {
+      return res.status(403).json({ error: 'You do not have access to this conversation' });
+    }
 
     // ── No longer made public ───────────────────────────────────────────
     // This endpoint records metadata for a file the CLIENT uploaded directly,
@@ -203,6 +217,18 @@ router.post('/save-file-metadata', authMiddleware, uploadLimiter, async (req: Au
       : isLegacyPath(storagePath) || pathBelongsToOrg(storagePath, currentOrgId());
     if (!ownedHere) {
       return res.status(403).json({ error: 'That file does not belong to your organization.' });
+    }
+
+    // One record per file. A second one would make its author the "uploader" of
+    // somebody else's file, who may delete it. The same person saving it again
+    // is an app that did not hear the first answer.
+    const saved = await FileMetadata.findOne({ storagePath, ...tenantScope() }).lean();
+    if (saved) {
+      if (String(saved.uploadedBy) !== String(req.user?._id || req.user?.id)) {
+        return res.status(403).json({ error: 'That file was uploaded by someone else.' });
+      }
+      const { _id: id, url, fileName, fileType, fileSize } = saved;
+      return res.status(201).json({ success: true, file: { id, url, fileName, fileType, fileSize, storagePath } });
     }
 
     // The stored value is the PATH; it is signed per request on the way out.
@@ -619,12 +645,13 @@ router.post('/:id/messages', authMiddleware, messageLimiter, async (req: AuthReq
     const { message, attachments } = req.body;
     const userId = req.user?._id;
 
-    if (!message) {
+    if (typeof message !== 'string' || !message.trim()) {
       return res.status(400).json({ error: 'Message is required' });
     }
 
     const doubt = await loadAccessibleDoubt(req, res, req.params.id);
     if (!doubt) return;
+    const files = await attachmentsForMessage(attachments, String(doubt._id), String(userId));
 
     // Add new message to the thread
     const sentAt = new Date();
@@ -632,7 +659,7 @@ router.post('/:id/messages', authMiddleware, messageLimiter, async (req: AuthReq
       sender: new mongoose.Types.ObjectId(userId as string),
       senderRole: req.user?.role as 'student' | 'teacher' | 'admin',
       message,
-      attachments: attachments || [],
+      attachments: files,
       createdAt: sentAt
     };
 
@@ -727,6 +754,9 @@ router.post('/:id/messages', authMiddleware, messageLimiter, async (req: AuthReq
 
     return res.status(201).json(populated);
   } catch (error) {
+    if (error instanceof AttachmentRefused) {
+      return res.status(error.status).json({ error: error.message, code: error.code });
+    }
     console.error('Error adding message:', error);
     return res.status(500).json({ error: 'Failed to add message' });
   }
@@ -742,12 +772,13 @@ router.put('/:id/reply', authMiddleware, async (req: AuthRequest, res: Response)
       return res.status(403).json({ error: 'Only teachers can reply to doubts' });
     }
 
-    if (!reply) {
+    if (typeof reply !== 'string' || !reply.trim()) {
       return res.status(400).json({ error: 'Reply is required' });
     }
 
     const doubt = await loadAccessibleDoubt(req, res, req.params.id);
     if (!doubt) return;
+    const files = await attachmentsForMessage(attachments, String(doubt._id), String(teacherId));
 
     // Add new message to the thread
     const sentAt = new Date();
@@ -756,7 +787,7 @@ router.put('/:id/reply', authMiddleware, async (req: AuthRequest, res: Response)
       // Force sender role from token
       senderRole: req.user?.role as 'teacher' | 'admin',
       message: reply,
-      attachments: attachments || [],
+      attachments: files,
       createdAt: sentAt
     };
 
@@ -776,7 +807,9 @@ router.put('/:id/reply', authMiddleware, async (req: AuthRequest, res: Response)
     const populated = await Doubt.findById(doubt._id)
       .populate('student', 'name email classLevel batch profileImage')
       .populate('teacher', 'name email profileImage')
-      .populate('messages.sender', 'name email role profileImage');
+      .populate('messages.sender', 'name email role profileImage')
+      .lean();
+    await signDoubtAttachments(populated);
 
     // Emit socket event to doubt room AND user rooms for real-time chat list updates
     SocketService.emitDoubtUpdate(
@@ -799,6 +832,9 @@ router.put('/:id/reply', authMiddleware, async (req: AuthRequest, res: Response)
 
     return res.json(populated);
   } catch (error) {
+    if (error instanceof AttachmentRefused) {
+      return res.status(error.status).json({ error: error.message, code: error.code });
+    }
     console.error('Error replying to doubt:', error);
     return res.status(500).json({ error: 'Failed to reply to doubt' });
   }
@@ -890,31 +926,16 @@ router.delete('/:id/permanent', authMiddleware, async (req: AuthRequest, res: Re
     const doubt = await loadAccessibleDoubt(req, res, req.params.id);
     if (!doubt) return;
 
-    const storagePaths = new Set<string>();
-
-    // Collect storage paths from embedded message attachments
-    if (doubt.messages?.length) {
-      for (const msg of doubt.messages) {
-        if (msg.attachments?.length) {
-          for (const att of msg.attachments) {
-            if (att.storagePath) {
-              storagePaths.add(att.storagePath);
-            }
-          }
-        }
-      }
-    }
-
-    // Collect storage paths from metadata documents
+    // The files its messages show, and any upload that was never sent.
     const metadataDocs = await FileMetadata.find({ relatedDoubtId: doubt._id })
       .select('storagePath')
       .lean();
-
-    for (const doc of metadataDocs) {
-      if (doc.storagePath) {
-        storagePaths.add(doc.storagePath);
-      }
-    }
+    const storagePaths = new Set([
+      ...filesToDelete(doubt.messages ?? [], [], String(doubt._id)),
+      ...metadataDocs
+        .map((doc) => doc.storagePath)
+        .filter((path) => isDoubtFolderPath(path, String(doubt._id))),
+    ]);
 
     // Best-effort storage cleanup
     await Promise.all(
@@ -966,17 +987,10 @@ router.delete('/:doubtId/messages/:messageId', authMiddleware, async (req: AuthR
       return res.status(403).json({ error: 'You can only delete your own messages' });
     }
 
-    // Collect attachment paths for cleanup
-    const storagePaths: string[] = [];
-    if (message.attachments?.length) {
-      for (const att of message.attachments) {
-        if (att.storagePath) storagePaths.push(att.storagePath);
-      }
-    }
-
     // Remove the message
     doubt.messages.splice(messageIndex, 1);
     await doubt.save();
+    const storagePaths = filesToDelete([message], doubt.messages, String(doubt._id));
 
     // Best-effort storage cleanup
     await Promise.all(
@@ -1002,10 +1016,6 @@ router.delete('/:doubtId/messages/:messageId', authMiddleware, async (req: AuthR
       .populate('messages.sender', 'name email role profileImage')
       .lean();
     await signDoubtAttachments(populated);
-
-    // Fix attachment URLs
-    if (populated && (populated as any).messages) {
-    }
 
     const studentId = doubt.student.toString();
     const teacherIdStr = doubt.teacher ? doubt.teacher.toString() : null;

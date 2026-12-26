@@ -19,7 +19,7 @@
  */
 
 import { currentOrgId } from '../tenancy';
-import { isBareDoubtPath } from './paths';
+import { isAbsoluteUrl, isBareDoubtPath, isDoubtFolderPath } from './paths';
 import { resolveFileUrl, signUnchecked } from './storageService';
 
 export interface AttachmentLike {
@@ -101,12 +101,17 @@ export async function signHomeworkList(
  * organization, so it is authorized through the doubt that references it. The
  * caller has already been let into that doubt, and `isBareDoubtPath` requires
  * the object to be inside that doubt's own folder.
+ *
+ * Any other path outside that folder is refused, whichever namespace it is in:
+ * being let into a doubt is a reason to read that doubt's files, not a lecture
+ * or homework somebody named in a message.
  */
 export async function resolveDoubtFileUrl(
   stored: string,
   doubtId: string | null | undefined,
   orgId: string | null = currentOrgId(),
 ): Promise<string | null> {
+  if (!isAbsoluteUrl(stored) && !isDoubtFolderPath(stored, doubtId)) return null;
   if (!isBareDoubtPath(stored, doubtId)) return resolveFileUrl(stored, { orgId });
   try {
     return await signUnchecked(stored);
