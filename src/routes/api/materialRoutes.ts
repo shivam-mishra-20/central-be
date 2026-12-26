@@ -3,7 +3,7 @@ import multer from 'multer';
 import { preservingTenantContextOn } from '../../core/tenancy/requestContext';
 import Material, { AssignmentType } from '../../models/Material';
 import User from '../../models/User';
-import { authMiddleware } from '../../middlewares/authMiddleware';
+import { authMiddleware, requireRole } from '../../middlewares/authMiddleware';
 import { uploadLimiter } from '../../middlewares/rateLimiter';
 import { uploadToFirebase } from '../../services/firebaseService';
 import { materialFileFilter, resolveContentType } from '../../utils/uploadFileTypes';
@@ -418,6 +418,9 @@ const notifyMaterialPublished = async (material: any): Promise<void> => {
 // object storage with no organization. See core/tenancy/requestContext.ts.
 const upload = preservingTenantContextOn(multer({
   storage: multer.memoryStorage(),
+  // The file is held in memory while it arrives, so without a limit one upload
+  // could take the server down. The same 50 MB as a study resource.
+  limits: { fileSize: 50 * 1024 * 1024 },
   fileFilter: materialFileFilter,
 }));
 
@@ -574,7 +577,9 @@ router.post('/:materialId/download', authMiddleware, async (req: Request, res: R
 });
 
 // Upload file and create material (teachers/admin)
-router.post('/upload', authMiddleware, uploadLimiter, upload.single('file'), async (req: Request, res: Response) => {
+// The role is checked before the file is read, so nobody else can make the
+// server take one in.
+router.post('/upload', authMiddleware, requireRole('admin', 'teacher'), uploadLimiter, upload.single('file'), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     if (!['admin', 'teacher'].includes(user.role)) {
@@ -820,7 +825,7 @@ router.put('/:materialId', authMiddleware, async (req: Request, res: Response) =
 });
 
 // Update material with new file (creates new version)
-router.put('/:materialId/upload', authMiddleware, uploadLimiter, upload.single('file'), async (req: Request, res: Response) => {
+router.put('/:materialId/upload', authMiddleware, requireRole('admin', 'teacher'), uploadLimiter, upload.single('file'), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     if (!['admin', 'teacher'].includes(user.role)) {

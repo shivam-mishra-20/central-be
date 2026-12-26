@@ -1,6 +1,6 @@
 import { requireTenantScope } from '../../core/tenancy';
 import { staffHolds } from '../../middlewares/requirePermission';
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import mongoose from 'mongoose';
 import multer from 'multer';
 import { preservingTenantContextOn } from '../../core/tenancy/requestContext';
@@ -49,6 +49,12 @@ const isStaff = isStaffRequest;
 const applyVisibilityFloor = (query: any, req: Request) =>
   applyPublicVisibilityFloor(query, req);
 const publicProjection = PUBLIC_RESOURCE_PROJECTION;
+
+/** Checked before the file is read, so nobody else can make the server take one in. */
+const managesMaterials = async (req: Request, res: Response, next: NextFunction) => {
+  if (await staffHolds(req, 'materials.manage')) return next();
+  return res.status(403).json({ error: 'Not authorized' });
+};
 
 // Get all published resources (for guest users and students)
 router.get('/', optionalAuthMiddleware, async (req: Request, res: Response) => {
@@ -290,12 +296,9 @@ router.post('/', authMiddleware, async (req: Request, res: Response) => {
 });
 
 // Upload PDF file (admin/teacher only)
-router.post('/upload-pdf', authMiddleware, uploadLimiter, upload.single('file'), async (req: Request, res: Response) => {
+router.post('/upload-pdf', authMiddleware, managesMaterials, uploadLimiter, upload.single('file'), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
-    if (!(await staffHolds(req, 'materials.manage'))) {
-      return res.status(403).json({ error: 'Not authorized' });
-    }
 
     const file = req.file;
     if (!file) {
