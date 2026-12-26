@@ -13,6 +13,7 @@ import {
   CreatePracticeTestRequest,
 } from '../../services/practiceTestService';
 import { getAttemptView, saveAnswer, markForReview, submitAttempt } from '../../services/attemptService';
+import { sendAttemptError } from '../../controllers/attemptController';
 import PracticeTest from '../../models/PracticeTest';
 import Attempt, { IAttempt } from '../../models/Attempt';
 
@@ -192,7 +193,7 @@ router.post('/:id/answer', authMiddleware, requireRole('student'), async (req: R
 
     res.json(updatedAttempt);
   } catch (err: any) {
-    res.status(400).json({ message: err.message || 'Failed to save answer' });
+    sendAttemptError(res, err, 'Failed to save answer');
   }
 });
 
@@ -223,7 +224,7 @@ router.post('/:id/mark', authMiddleware, requireRole('student'), async (req: Req
 
     res.json(updatedAttempt);
   } catch (err: any) {
-    res.status(400).json({ message: err.message || 'Failed to update mark for review' });
+    sendAttemptError(res, err, 'Failed to update mark for review');
   }
 });
 
@@ -254,7 +255,7 @@ router.post('/:id/submit', authMiddleware, requireRole('student'), async (req: R
 
     res.json(submittedAttempt);
   } catch (err: any) {
-    res.status(400).json({ message: err.message || 'Failed to submit practice test' });
+    sendAttemptError(res, err, 'Failed to submit practice test');
   }
 });
 

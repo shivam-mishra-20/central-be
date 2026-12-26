@@ -1,9 +1,32 @@
 import { Request, Response } from 'express';
 import { Types } from 'mongoose';
-import { listAssignedExams, startAttempt, getAttemptView, saveAnswer, saveAnswersBatch, markForReview, clearAnswerResponse, submitAttempt, publishResult, logActivity, nextAdaptiveQuestion, listPendingReviewAttempts, adjustAnswerScore, listAttemptsForUser, getAttemptViewForTeacher, getExamPreview, heartbeat, studentAttemptView } from '../services/attemptService';
+import { listAssignedExams, startAttempt, getAttemptView, saveAnswer, saveAnswersBatch, markForReview, submitAttempt, publishResult, logActivity, nextAdaptiveQuestion, listPendingReviewAttempts, adjustAnswerScore, listAttemptsForUser, getAttemptViewForTeacher, getExamPreview, heartbeat, studentAttemptView } from '../services/attemptService';
 import Question from '../models/Question';
 import Attempt from '../models/Attempt';
 import { ownedExamIdsOrAll } from '../middlewares/examOwnership';
+
+/**
+ * Answer a failed save or submit so that a client can tell the two kinds apart:
+ *
+ *   400 + `code`   refused, and sending it again will be refused again (the
+ *                  attempt is finished, not theirs, or the answer is malformed)
+ *   500            our own failure: keep the answer and send it again
+ *
+ * Every failure was a 400, so apps took a database hiccup for a refusal and
+ * threw the student's answer away.
+ */
+const REFUSALS = new Set(['NOT_FOUND', 'FORBIDDEN', 'NOT_EDITABLE']);
+const MALFORMED = new Set(['BSONError', 'CastError', 'ValidationError']);
+
+export function sendAttemptError(res: Response, err: any, fallback: string) {
+  if (err?.code === 'SUBMIT_LOCKED') {
+    return res.status(403).json({ message: err.message, code: err.code, unlockAt: err.unlockAt });
+  }
+  if (REFUSALS.has(err?.code)) return res.status(400).json({ message: err.message, code: err.code });
+  if (MALFORMED.has(err?.name)) return res.status(400).json({ message: fallback, code: 'INVALID_ANSWER' });
+  console.error(`[attempt] ${fallback}:`, err);
+  return res.status(500).json({ message: `${fallback}. Please try again.`, code: 'SERVER_ERROR' });
+}
 
 export const listAssignedCtrl = async (req: Request, res: Response) => {
   const exams = await listAssignedExams((req as any).user.id);
@@ -56,6 +79,14 @@ export const getAttemptCtrl = async (req: Request, res: Response) => {
 function buildAnswerFromBody(body: any): any {
   const answer: any = { questionId: new Types.ObjectId(body.questionId) };
 
+  // Deselect (keeps the mark-for-review flag). In order with the other saves:
+  // a queued clear carries its sequence number like any answer.
+  if (body.clear === true) {
+    answer.clear = true;
+    if (typeof body.clientSeq === 'number') answer.clientSeq = body.clientSeq;
+    return answer;
+  }
+
   if (body.chosenOptionId) {
     answer.chosenOptionId = new Types.ObjectId(body.chosenOptionId);
   }
@@ -104,17 +135,11 @@ function buildAnswerFromBody(body: any): any {
 
 export const saveAnswerCtrl = async (req: Request, res: Response) => {
   try {
-    const body = req.body || {};
-    // Deselect / clear a response (keeps the mark-for-review flag).
-    if (body.clear) {
-      const cleared = await clearAnswerResponse(req.params.attemptId, (req as any).user.id, body.questionId);
-      return res.json(studentAttemptView(cleared));
-    }
-    const answer = buildAnswerFromBody(body);
+    const answer = buildAnswerFromBody(req.body || {});
     const { attempt, applied } = await saveAnswer(req.params.attemptId, (req as any).user.id, answer);
     res.json({ ...studentAttemptView(attempt), applied });
   } catch (err: any) {
-    res.status(400).json({ message: err.message || 'Failed to save answer' });
+    sendAttemptError(res, err, 'Failed to save answer');
   }
 };
 
@@ -125,7 +150,7 @@ export const saveAnswersBatchCtrl = async (req: Request, res: Response) => {
     const { attempt, results } = await saveAnswersBatch(req.params.attemptId, (req as any).user.id, answers);
     res.json({ ...studentAttemptView(attempt), results });
   } catch (err: any) {
-    res.status(400).json({ message: err.message || 'Failed to sync answers' });
+    sendAttemptError(res, err, 'Failed to sync answers');
   }
 };
 
@@ -134,7 +159,7 @@ export const markForReviewCtrl = async (req: Request, res: Response) => {
     const attempt = await markForReview(req.params.attemptId, (req as any).user.id, req.body.questionId, !!req.body.marked);
     res.json(studentAttemptView(attempt));
   } catch (err: any) {
-    res.status(400).json({ message: err.message || 'Failed to update mark for review' });
+    sendAttemptError(res, err, 'Failed to update mark for review');
   }
 };
 
@@ -149,8 +174,7 @@ export const submitAttemptCtrl = async (req: Request, res: Response) => {
     const attempt = await submitAttempt(req.params.attemptId, (req as any).user.id, !!body.auto, inlineAnswers);
     res.json(studentAttemptView(attempt));
   } catch (err: any) {
-    const status = err.code === 'SUBMIT_LOCKED' ? 403 : 400;
-    res.status(status).json({ message: err.message || 'Failed to submit attempt', code: err.code, unlockAt: err.unlockAt });
+    sendAttemptError(res, err, 'Failed to submit attempt');
   }
 };
 

@@ -482,8 +482,29 @@ export async function getAttemptViewForTeacher(attemptId: string) {
 // as a safe no-op (`applied:false`) instead of clobbering a newer answer. This
 // is what makes retried/out-of-order offline-queue writes safe regardless of
 // network reordering — both callers (single saveAnswer, batch) share it.
-function mergeAnswer(attempt: InstanceType<typeof Attempt>, answer: IAnswerItem): boolean {
+//
+// `clear` deselects: the response goes and a mark-for-review flag stays. With
+// neither left the entry is removed, so the question reads "not attempted".
+function mergeAnswer(attempt: InstanceType<typeof Attempt>, answer: AnswerChange): boolean {
   const idx = attempt.answers.findIndex((a) => a.questionId.toString() === answer.questionId.toString());
+  if (answer.clear) {
+    if (idx < 0) return false;
+    const existing = attempt.answers[idx] as any;
+    if (typeof existing.clientSeq === 'number' && typeof answer.clientSeq === 'number' && existing.clientSeq > answer.clientSeq) {
+      return false;
+    }
+    if (existing.isMarkedForReview) {
+      existing.chosenOptionId = undefined;
+      existing.textAnswer = undefined;
+      existing.isCorrect = undefined;
+      existing.scoreAwarded = undefined;
+      if (typeof answer.clientSeq === 'number') existing.clientSeq = answer.clientSeq;
+    } else {
+      attempt.answers.splice(idx, 1);
+    }
+    attempt.markModified('answers');
+    return true;
+  }
   if (idx >= 0) {
     const existing = attempt.answers[idx] as any;
     const incomingSeq = (answer as any).clientSeq;
@@ -500,25 +521,67 @@ function mergeAnswer(attempt: InstanceType<typeof Attempt>, answer: IAnswerItem)
   return true;
 }
 
-export async function saveAnswer(attemptId: string, userId: string, answer: IAnswerItem): Promise<{ attempt: InstanceType<typeof Attempt>; applied: boolean }> {
+/** A change to one answer: fields to merge in, or `clear` to deselect it. */
+export type AnswerChange = IAnswerItem & { clear?: boolean };
+
+/**
+ * How long after the deadline an answer is still taken on its own.
+ *
+ * Apps send their last answers when their clock reaches zero, which is the
+ * server's deadline: every one of them arrived just after it. The first
+ * finished the attempt without itself, and the rest found it closed. The
+ * submit call that follows ends the attempt as before.
+ */
+const LATE_ANSWER_GRACE_MS = 30_000;
+
+const answersClosed = (attempt: Parameters<typeof isPastDeadline>[0], duration: Parameters<typeof isPastDeadline>[1]) =>
+  isPastDeadline(attempt, duration, new Date(Date.now() - LATE_ANSWER_GRACE_MS));
+
+/**
+ * Run a read-change-save again when somebody else saved the attempt between
+ * its read and its save (a mark-for-review tap next to an answer). Mongoose
+ * refuses the second save rather than lose the first; doing it again on the
+ * fresh attempt keeps both.
+ */
+async function onFreshAttempt<T>(work: () => Promise<T>): Promise<T> {
+  for (let left = 3; ; left--) {
+    try {
+      return await work();
+    } catch (err) {
+      if ((err as Error)?.name !== 'VersionError' || left <= 0) throw err;
+    }
+  }
+}
+
+/** The student's own attempt, still open for answers, or why not (`code`). */
+async function openAttempt(attemptId: string, userId: string) {
   const attempt = await Attempt.findById(attemptId);
-  if (!attempt) throw new Error('Attempt not found');
-  if (attempt.userId.toString() !== userId) throw new Error('Forbidden');
-  if (!['in-progress'].includes(attempt.status)) throw new Error('Attempt not editable');
+  if (!attempt) throw makeError('Attempt not found', 'NOT_FOUND');
+  if (attempt.userId.toString() !== userId) throw makeError('Forbidden', 'FORBIDDEN');
+  if (!['in-progress'].includes(attempt.status)) throw makeError('Attempt not editable', 'NOT_EDITABLE');
+  return attempt;
+}
+
+export function saveAnswer(attemptId: string, userId: string, answer: AnswerChange): Promise<{ attempt: InstanceType<typeof Attempt>; applied: boolean }> {
+  return onFreshAttempt(() => saveAnswerOnce(attemptId, userId, answer));
+}
+
+async function saveAnswerOnce(attemptId: string, userId: string, answer: AnswerChange): Promise<{ attempt: InstanceType<typeof Attempt>; applied: boolean }> {
+  const attempt = await openAttempt(attemptId, userId);
 
   // Check for time expiry - handle both regular exams and practice tests
   if (attempt.practiceTestId) {
     // Practice test - check duration from practice test
     const PracticeTest = (await import('../models/PracticeTest')).default;
     const practiceTest = await PracticeTest.findById(attempt.practiceTestId);
-    if (practiceTest && practiceTest.duration.type === 'total' && isPastDeadline(attempt, { totalDurationMins: practiceTest.duration.totalMins })) {
+    if (practiceTest && practiceTest.duration.type === 'total' && answersClosed(attempt, { totalDurationMins: practiceTest.duration.totalMins })) {
       return { attempt: await submitAttempt(attemptId, userId, true), applied: false };
     }
   } else if (attempt.examId) {
     // Regular exam - check duration from exam
     const exam = await Exam.findById(attempt.examId);
-    if (!exam) throw new Error('Exam not found');
-    if ((attempt.mode || exam.mode) === 'live' && isPastDeadline(attempt, exam)) {
+    if (!exam) throw makeError('Exam not found', 'NOT_FOUND');
+    if ((attempt.mode || exam.mode) === 'live' && answersClosed(attempt, exam)) {
       return { attempt: await submitAttempt(attemptId, userId, true), applied: false };
     }
   }
@@ -531,15 +594,16 @@ export async function saveAnswer(attemptId: string, userId: string, answer: IAns
 // Last-mile sync: apply several queued answers in one save (used to flush a
 // client's offline queue, and inline from submitAttempt). Same clientSeq guard
 // as saveAnswer, applied per-item so one stale item doesn't block the rest.
-export async function saveAnswersBatch(attemptId: string, userId: string, answers: IAnswerItem[]) {
-  const attempt = await Attempt.findById(attemptId);
-  if (!attempt) throw new Error('Attempt not found');
-  if (attempt.userId.toString() !== userId) throw new Error('Forbidden');
-  if (!['in-progress'].includes(attempt.status)) throw new Error('Attempt not editable');
+export function saveAnswersBatch(attemptId: string, userId: string, answers: AnswerChange[]) {
+  return onFreshAttempt(() => saveAnswersBatchOnce(attemptId, userId, answers));
+}
+
+async function saveAnswersBatchOnce(attemptId: string, userId: string, answers: AnswerChange[]) {
+  const attempt = await openAttempt(attemptId, userId);
 
   if (attempt.examId) {
     const exam = await Exam.findById(attempt.examId);
-    if (exam && (attempt.mode || exam.mode) === 'live' && isPastDeadline(attempt, exam)) {
+    if (exam && (attempt.mode || exam.mode) === 'live' && answersClosed(attempt, exam)) {
       return { attempt: await submitAttempt(attemptId, userId, true), results: [] as { questionId: string; applied: boolean }[] };
     }
   }
@@ -554,36 +618,6 @@ export async function saveAnswersBatch(attemptId: string, userId: string, answer
 
 export async function markForReview(attemptId: string, userId: string, questionId: string, marked: boolean) {
   const { attempt } = await saveAnswer(attemptId, userId, { questionId: new Types.ObjectId(questionId), isMarkedForReview: marked });
-  return attempt;
-}
-
-/**
- * Clear a student's selected response for a question (deselect), keeping the
- * mark-for-review flag if set. If nothing else remains on the answer, the entry
- * is removed so the question reverts to "not attempted".
- */
-export async function clearAnswerResponse(attemptId: string, userId: string, questionId: string) {
-  const attempt = await Attempt.findById(attemptId);
-  if (!attempt) throw new Error('Attempt not found');
-  if (attempt.userId.toString() !== userId) throw new Error('Forbidden');
-  if (!['in-progress'].includes(attempt.status)) throw new Error('Attempt not editable');
-
-  const idx = attempt.answers.findIndex((a) => a.questionId.toString() === questionId.toString());
-  if (idx >= 0) {
-    const a = attempt.answers[idx] as any;
-    const marked = a.isMarkedForReview;
-    if (marked) {
-      // Keep the review flag, drop only the response fields.
-      a.chosenOptionId = undefined;
-      a.textAnswer = undefined;
-      a.isCorrect = undefined;
-      a.scoreAwarded = undefined;
-    } else {
-      attempt.answers.splice(idx, 1);
-    }
-    attempt.markModified('answers');
-    await attempt.save();
-  }
   return attempt;
 }
 
@@ -709,10 +743,14 @@ export function gradeObjective(q: IQuestion, ans: IAnswerItem): { isCorrect: boo
   return null; // subjective -> AI graded
 }
 
-export async function submitAttempt(attemptId: string, userId: string, auto = false, inlineAnswers: IAnswerItem[] = []) {
+export function submitAttempt(attemptId: string, userId: string, auto = false, inlineAnswers: AnswerChange[] = []) {
+  return onFreshAttempt(() => submitAttemptOnce(attemptId, userId, auto, inlineAnswers));
+}
+
+async function submitAttemptOnce(attemptId: string, userId: string, auto: boolean, inlineAnswers: AnswerChange[]) {
   const attempt = await Attempt.findById(attemptId);
-  if (!attempt) throw new Error('Attempt not found');
-  if (attempt.userId.toString() !== userId) throw new Error('Forbidden');
+  if (!attempt) throw makeError('Attempt not found', 'NOT_FOUND');
+  if (attempt.userId.toString() !== userId) throw makeError('Forbidden', 'FORBIDDEN');
   if (!['in-progress', 'created'].includes(attempt.status)) {
     // Idempotent submit: an auto-submit (time-up / tab-violation / page-unload
     // beacon) may have already finalized this attempt. Returning the existing
@@ -757,7 +795,7 @@ export async function submitAttempt(attemptId: string, userId: string, auto = fa
     const PracticeTest = (await import('../models/PracticeTest')).default;
     
     const practiceTest = await PracticeTest.findById(attempt.practiceTestId);
-    if (!practiceTest) throw new Error('Practice test not found');
+    if (!practiceTest) throw makeError('Practice test not found', 'NOT_FOUND');
     
     // Check for time expiry
     if (practiceTest.duration.type === 'total' && isPastDeadline(attempt, { totalDurationMins: practiceTest.duration.totalMins })) {
@@ -774,7 +812,7 @@ export async function submitAttempt(attemptId: string, userId: string, auto = fa
   } else {
     // Regular exam
     const exam = await Exam.findById(attempt.examId);
-    if (!exam) throw new Error('Exam not found');
+    if (!exam) throw makeError('Exam not found', 'NOT_FOUND');
     
     // Live mode: if time is over, force auto submit path
     if ((attempt.mode || exam.mode) === 'live' && isPastDeadline(attempt, exam)) {
