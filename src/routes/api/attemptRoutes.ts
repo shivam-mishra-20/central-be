@@ -24,6 +24,10 @@ import {
 
 const router = Router();
 
+// The student's lists of tests and results are cached for minutes; a result
+// given out or a mark changed must show at once (as examReviewRoutes does).
+const invalidateStudentResults = invalidateCacheOn({ patterns: ['assigned-exams', 'attempts'] });
+
 // Student: assigned exams - Cached per user for 3 minutes (180s)
 router.get('/assigned', authMiddleware, requireRole('student'), cacheMiddleware({ ttl: 180, customKey: (req) => `assigned-exams:user:${(req as any).user.id}` }), listAssignedCtrl);
 // Waiting-room metadata (no attempt created, no time-window check) - not cached,
@@ -51,9 +55,9 @@ router.get('/:attemptId/questions/:questionId/explanation', authMiddleware, requ
 
 // Teacher/Admin: publish results
 // Attempts of an exam: its creator or an admin.
-router.post('/:attemptId/publish', authMiddleware, requireStaffPermission('results.publish'), requireAttemptExamOwner(), publishResultCtrl);
+router.post('/:attemptId/publish', authMiddleware, requireStaffPermission('results.publish'), requireAttemptExamOwner(), invalidateStudentResults, publishResultCtrl);
 router.get('/review/pending', authMiddleware, requireStaffPermission('attempts.grade'), listPendingReviewCtrl);
-router.patch('/:attemptId/adjust', authMiddleware, requireStaffPermission('attempts.grade'), requireAttemptExamOwner(), adjustAnswerScoreCtrl);
+router.patch('/:attemptId/adjust', authMiddleware, requireStaffPermission('attempts.grade'), requireAttemptExamOwner(), invalidateStudentResults, adjustAnswerScoreCtrl);
 router.get('/:attemptId/review', authMiddleware, requireStaffPermission('attempts.grade'), requireAttemptExamOwner(), teacherAttemptViewCtrl);
 
 export default router;

@@ -363,8 +363,9 @@ router.post('/:courseId/lectures/:lectureId/position', authMiddleware, async (re
   }
 });
 
-// Get video position for a lecture - Cached per user and lecture for 1 hour
-router.get('/:courseId/lectures/:lectureId/position', authMiddleware, cacheMiddleware({ ttl: 3600, keyFn: (req) => `lecture-position:${req.params.courseId}:${req.params.lectureId}:user:${(req as any).user.id}` }), async (req: Request, res: Response) => {
+// Get video position for a lecture. Never cached: it changes every few seconds
+// while the video plays, and an old one starts the lesson at the wrong place.
+router.get('/:courseId/lectures/:lectureId/position', authMiddleware, async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { courseId, lectureId } = req.params;
