@@ -18,6 +18,7 @@ import {
   SINGLE_CHOICE_TYPES,
   SUBJECTIVE_TYPES,
   TRUEFALSE_TYPES,
+  isAnswered,
   normalizeQuestionType,
 } from './questionAnswerKey';
 
@@ -843,6 +844,9 @@ async function submitAttemptOnce(attemptId: string, userId: string, auto: boolea
       // Apply marking scheme
       if (graded.isCorrect) {
         ans.scoreAwarded = markingScheme.correct;
+      } else if (!isAnswered(ans)) {
+        // Only marked for review, or its choices taken back: blank, not wrong.
+        ans.scoreAwarded = markingScheme.unattempted;
       } else {
         ans.scoreAwarded = markingScheme.incorrect;
       }
@@ -896,6 +900,12 @@ async function submitAttemptOnce(attemptId: string, userId: string, auto: boolea
   }
   
   await attempt.save();
+
+  if (attempt.practiceTestId) {
+    // The app hands practice in here, not on the practice route, which did this.
+    const PracticeTest = (await import('../models/PracticeTest')).default;
+    await PracticeTest.updateOne({ _id: attempt.practiceTestId }, { status: 'completed' });
+  }
 
   if (writtenQueued > 0) {
     // After the save, outside the response's critical path. Never throws:
@@ -1053,9 +1063,7 @@ export async function listAttemptsForUser(userId: string, opts: { published?: bo
     // own tally: a question is "attempted" if it has a response, and "correct"
     // if auto-graded correct OR awarded positive marks (covers subjective).
     const answers = (a.answers || []) as any[];
-    const attemptedCount = answers.filter(
-      (ans) => ans.chosenOptionId || (ans.textAnswer != null && String(ans.textAnswer) !== '')
-    ).length;
+    const attemptedCount = answers.filter(isAnswered).length;
     const correctCount = answers.filter(
       (ans) => ans.isCorrect === true || (typeof ans.scoreAwarded === 'number' && ans.scoreAwarded > 0)
     ).length;

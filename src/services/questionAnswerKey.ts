@@ -27,6 +27,18 @@ export function normalizeQuestionType(t?: string): string {
   return (t || '').toLowerCase().replace(/[\s_-]+/g, '');
 }
 
+/**
+ * Did the student really answer? An entry also exists for a question that was
+ * only marked for review, and for one whose choices were all taken back (saved
+ * as an empty list, "[]"). Neither is a wrong answer.
+ */
+export function isAnswered(ans?: { chosenOptionId?: unknown; textAnswer?: unknown } | null): boolean {
+  if (!ans) return false;
+  if (ans.chosenOptionId) return true;
+  const text = ans.textAnswer == null ? '' : String(ans.textAnswer).trim();
+  return text !== '' && text !== '[]';
+}
+
 export const SINGLE_CHOICE_TYPES = new Set([
   'mcq',
   'mcqsingle',

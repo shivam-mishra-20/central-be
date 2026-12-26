@@ -15,6 +15,7 @@ import ReviewAuditLog, { ReviewAuditAction } from '../models/ReviewAuditLog';
 import { findExamQuestions } from '../utils/questionSource';
 import { sanitizeQuestion } from '../utils/exam';
 import { gradeObjective, isSubjectiveType } from './attemptService';
+import { isAnswered } from './questionAnswerKey';
 import { notifyPublishedResults } from './resultNotifications';
 import { assertNoPendingAiReview } from './grading/pendingReview';
 
@@ -130,8 +131,7 @@ export function gradeAttemptRaw(
       continue;
     }
 
-    const attempted = !!(ans && (ans.chosenOptionId || (ans.textAnswer != null && String(ans.textAnswer) !== '')));
-    if (!attempted) {
+    if (!isAnswered(ans)) {
       if (ans) {
         ans.scoreAwarded = m.unattempted;
         ans.isCorrect = false;
@@ -752,8 +752,7 @@ export async function getReviewSummary(examId: string) {
     for (const a of attempts) {
       const ans = (a.answers || []).find((x: any) => x.questionId.toString() === qid);
       if (!ans) continue;
-      const hasResponse = ans.chosenOptionId || ans.textAnswer;
-      if (hasResponse) answered += 1;
+      if (isAnswered(ans)) answered += 1;
       if (ans.isCorrect) correct += 1;
       if (typeof ans.scoreAwarded === 'number') scoreSum += ans.scoreAwarded;
     }

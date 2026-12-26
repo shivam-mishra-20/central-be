@@ -5,6 +5,7 @@ import Attempt, { IAnswerItem } from '../models/Attempt';
 import User from '../models/User';
 import { shuffleArray } from '../utils/exam';
 import { tenantScope } from '../core/tenancy';
+import { isAnswered } from './questionAnswerKey';
 import {
   findPipelineQuestionsByIds,
   pipelineBankEnabled,
@@ -554,7 +555,7 @@ export async function getChapterWiseAnalysis(
     stats.total++;
 
     const answer = answerMap.get(String(q._id));
-    if (!answer || (!answer.chosenOptionId && !answer.textAnswer)) {
+    if (!answer || !isAnswered(answer)) {
       stats.unattempted++;
     } else if (answer.isCorrect) {
       stats.correct++;

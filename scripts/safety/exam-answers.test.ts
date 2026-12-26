@@ -39,7 +39,7 @@ const q2 = id();
 const optA = String(id());
 const optB = String(id());
 
-function seedAttempt(student: TestUser, startedMinsAgo: number, extra = {}): string {
+function seedAttempt(student: TestUser, startedMinsAgo: number, extra = {}, examExtra = {}): string {
   const [exam] = seed('Exam', [
     {
       title: 'Unit Test',
@@ -49,6 +49,7 @@ function seedAttempt(student: TestUser, startedMinsAgo: number, extra = {}): str
       totalDurationMins: 60,
       mode: 'live',
       isPublished: true,
+      ...examExtra,
     },
   ]);
   const [attempt] = seed('Attempt', [
@@ -151,6 +152,28 @@ async function run(h: Harness): Promise<void> {
     ],
   ]);
   eq('and the attempt waits for the submit', stored(justOver).status, 'in-progress');
+
+  section('Marks: blank is not wrong');
+  const options = (right: string) => [
+    { _id: optA, text: 'A', isCorrect: right === 'A' },
+    { _id: optB, text: 'B', isCorrect: right === 'B' },
+  ];
+  seed('Question', [
+    { _id: q1, text: 'One', type: 'mcq', options: options('A'), createdBy: id() },
+    { _id: q2, text: 'Many', type: 'mcq-multi', options: options('B'), createdBy: id() },
+  ]);
+  const marksOf = async (one: object | null, two: object | null) => {
+    const attempt = seedAttempt(asha, 50, {}, { markingScheme: { correct: 4, incorrect: -1, unattempted: 0 } });
+    if (one) await save(attempt, { questionId: String(q1), ...one });
+    if (two) await save(attempt, { questionId: String(q2), ...two });
+    await h.call('POST', `/api/attempts/${attempt}/mark`, asha, { questionId: String(q1), marked: true });
+    const { status } = await h.call('POST', `/api/attempts/${attempt}/submit`, asha, {});
+    return [status, stored(attempt).totalScore, stored(attempt).maxScore];
+  };
+  eq('right and right', await marksOf({ chosenOptionId: optA }, { textAnswer: JSON.stringify([optB]) }), [200, 8, 8]);
+  eq('right and wrong', await marksOf({ chosenOptionId: optA }, { textAnswer: JSON.stringify([optA]) }), [200, 3, 8]);
+  eq('only marked for review', await marksOf(null, null), [200, 0, 8]);
+  eq('every choice taken back', await marksOf({ chosenOptionId: optA }, { textAnswer: '[]' }), [200, 4, 8]);
 }
 
 async function main(): Promise<void> {
