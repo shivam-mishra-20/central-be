@@ -10,6 +10,7 @@ import { serviceRealm } from '../core/realm/realm';
 import { currentOrgId, runWithTenant } from '../core/tenancy/context';
 import { logAudit } from '../utils/logger';
 import { grantedFeatures } from '../core/rbac/adminFeatures';
+import { isPublicLearner } from '../utils/instituteAudience';
 import {
   RegistrationRefused,
   orgIdForApplication,
@@ -509,9 +510,14 @@ export const changePassword = async (req: Request, res: Response) => {
   }
 };
 
-import OfflineResult from '../models/OfflineResult';
-
-// Update user profile
+/**
+ * Update the caller's own profile.
+ *
+ * A student's name is the institute's to change (an admin edits the student):
+ * older marks carry only a name and a class, so a student who took a
+ * classmate's name was shown that classmate's marks. The same marks were then
+ * renamed from here, by name and class, whoever they belonged to.
+ */
 export const updateProfile = async (req: Request, res: Response) => {
   try {
     const current = (req as any).user as { id: string; role?: string } | undefined;
@@ -522,10 +528,16 @@ export const updateProfile = async (req: Request, res: Response) => {
     const user = await User.findById(current.id);
     if (!user) return res.status(404).json({ message: 'User not found' });
 
-    const oldName = user.name;
-
-    // Update allowed fields
-    if (name) user.name = name;
+    const newName = typeof name === 'string' ? name.trim() : '';
+    if (newName && newName !== String(user.name || '').trim()) {
+      if (user.role === 'student' && !isPublicLearner(user)) {
+        return res.status(403).json({
+          message: 'Only the institute can change your name. Please ask your teacher or the office.',
+          code: 'NAME_LOCKED',
+        });
+      }
+      user.name = newName;
+    }
     if (phone !== undefined) (user as any).phone = phone;
     if (bio !== undefined) (user as any).bio = bio;
     if (targetExams !== undefined) (user as any).targetExams = targetExams;
@@ -540,20 +552,6 @@ export const updateProfile = async (req: Request, res: Response) => {
     }
 
     await user.save();
-
-    // Sync changes to offline results if name changed
-    if (name && oldName && name !== oldName) {
-      // We match by old Name AND Class to be safer, though collisions are still possible with generic names
-      try {
-        const result = await OfflineResult.updateMany(
-          { name: oldName, class: (user as any).classLevel },
-          { $set: { name: name } }
-        );
-        console.log(`[Profile Update] Synced name change '${oldName}' -> '${name}' for ${result.modifiedCount} offline results`);
-      } catch (syncErr) {
-        console.error('[Profile Update] Error syncing offline results:', syncErr);
-      }
-    }
 
     res.json({
       id: user._id,
