@@ -204,8 +204,17 @@ router.get('/', authMiddleware, async (req: Request, res: Response) => {
       });
     }
     
+    // How many students handed each one in, for the teacher's list.
+    const handedIn = await StudentProgress.aggregate([
+      { $match: { targetType: 'homework', targetId: { $in: homework.map((h) => h._id) }, status: 'submitted' } },
+      { $group: { _id: '$targetId', count: { $sum: 1 } } },
+    ]);
+    const handedInById = new Map(handedIn.map((row) => [String(row._id), row.count as number]));
+
     res.json({
-      homework: await signHomeworkList(homework as unknown[]),
+      homework: await signHomeworkList(
+        homework.map((h) => ({ ...h, handedIn: handedInById.get(String(h._id)) ?? 0 })) as unknown[],
+      ),
       total,
       page: Number(page),
       limit: Number(limit),
@@ -280,7 +289,9 @@ router.get('/:id', authMiddleware, async (req: Request, res: Response) => {
       const statsMap = Object.fromEntries(progressStats.map(s => [s._id, s.count]));
       
       return res.json({
-        ...homework,
+        // Signed like the student's copy: the stored value is a private path,
+        // which a teacher could not open.
+        ...(await signHomeworkFiles(homework as unknown as Record<string, unknown>)),
         stats: {
           totalAssigned: studentIds.length,
           notStarted: studentIds.length - (await StudentProgress.countDocuments({ targetType: 'homework', targetId: homework._id })),
@@ -320,7 +331,7 @@ router.post('/', authMiddleware, async (req: Request, res: Response) => {
         sendStudentNotifications(
           studentIds,
           'New Homework Assigned',
-          `${homework.title} - Due: ${homework.dueDate ? new Date(homework.dueDate).toLocaleDateString() : 'No due date'}`,
+          `${homework.title} - Due: ${homework.dueDate ? new Date(homework.dueDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', timeZone: 'Asia/Kolkata' }) : 'No due date'}`,
           { type: 'homework', homeworkId: homework._id },
           'homework'
         );
@@ -363,7 +374,7 @@ router.put('/:id', authMiddleware, async (req: Request, res: Response) => {
         sendStudentNotifications(
           studentIds,
           'New Homework Assigned',
-          `${homework.title} - Due: ${homework.dueDate ? new Date(homework.dueDate).toLocaleDateString() : 'No due date'}`,
+          `${homework.title} - Due: ${homework.dueDate ? new Date(homework.dueDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', timeZone: 'Asia/Kolkata' }) : 'No due date'}`,
           { type: 'homework', homeworkId: homework._id },
           'homework'
         );
