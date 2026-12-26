@@ -83,21 +83,40 @@ export function principalOf(user: PrincipalRecord): Principal {
 }
 
 /**
- * Where a public learner with no organization may go. Everywhere else it is
- * refused, for the same reason as the parent list below: a role the institute
- * screens were not written for would fall into their `else` branches.
+ * Where a public learner may go. Everywhere else it is refused, for the same
+ * reason as the parent list below: a role the institute screens were not
+ * written for would fall into their `else` branches.
+ *
+ * Anyone can make a learner account, with no approval, and its role is
+ * `student`. On a deployment without organizations nothing told the two apart
+ * at this point, so a stranger could sign up and read what students read.
+ *
+ * `/api/notifications` is the learner's own list and device; sending is behind
+ * its own permission.
  */
 export const LEARNER_ALLOWED_PATHS: readonly RegExp[] = [
   /^\/api\/learner(\/|$)/,
   /^\/api\/public(\/|$)/,
-  /^\/api\/auth\/(me|profile|profile\/image|change-password|account)$/,
+  /^\/api\/auth\/(me|profile|profile\/image|change-password|account|logout-all)$/,
   /^\/api\/me\/context$/,
+  /^\/api\/notifications(\/|$)/,
 ];
 
 export function learnerMayReach(path: string): boolean {
   const clean = String(path || '').split('?')[0];
   return LEARNER_ALLOWED_PATHS.some((rx) => rx.test(clean));
 }
+
+/** A self-registered learner. Someone since made staff is not one any more. */
+export function isLearnerAccount(user: { role?: unknown; accountType?: unknown }): boolean {
+  return user.role === 'student' && user.accountType === 'PUBLIC_LEARNER';
+}
+
+const LEARNER_REFUSAL: Refusal = {
+  status: 403,
+  message: 'This account can only use the public learning areas.',
+  code: 'LEARNER_SCOPE',
+};
 
 type Refusal = { status: number; message: string; code: string };
 
@@ -143,13 +162,7 @@ function principalContext(
       };
     case 'learner':
       if (!learnerMayReach(path)) {
-        return {
-          refuse: {
-            status: 403,
-            message: 'This account can only use the public learning areas.',
-            code: 'LEARNER_SCOPE',
-          },
-        };
+        return { refuse: LEARNER_REFUSAL };
       }
       return {
         run: (next) => {
@@ -410,6 +423,9 @@ export const authMiddleware = async (req: Request, res: Response, next: NextFunc
         code: 'PARENT_SCOPE',
       });
     }
+    if (isLearnerAccount(user as never) && !learnerMayReach(req.originalUrl || req.url)) {
+      return res.status(LEARNER_REFUSAL.status).json({ message: LEARNER_REFUSAL.message, code: LEARNER_REFUSAL.code });
+    }
 
     const credential = credentialRefusal(decoded as { tv?: unknown }, user as { tokenVersion?: unknown; status?: unknown });
     if (credential) return res.status(credential.status).json({ message: credential.message, code: credential.code });
@@ -502,8 +518,8 @@ export const optionalAuthMiddleware = async (
         .lean(),
     );
 
-    // A parent outside its allowed paths is served as a guest rather than as a
-    // signed-in user — optional-auth routes widen what they show for members.
+    // A parent or learner outside its allowed paths is served as a guest rather
+    // than as a signed-in user — optional-auth routes widen what they show for members.
     // So is a credential whose organization is not the request's: an optional
     // route must never widen what it shows because of another tenant's token.
     const revoked = user ? credentialRefusal(decoded as { tv?: unknown }, user as { tokenVersion?: unknown; status?: unknown }) : null;
@@ -524,6 +540,7 @@ export const optionalAuthMiddleware = async (
       !blocked &&
       !('refuse' in decision) &&
       principal?.kind !== 'learner' &&
+      !(isLearnerAccount(user as never) && !learnerMayReach(req.originalUrl || req.url)) &&
       !((user as { role?: string }).role === 'parent' && !parentMayReach(req.originalUrl || req.url))
     ) {
       (req as any).user = {

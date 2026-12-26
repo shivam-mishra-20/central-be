@@ -5,7 +5,7 @@ import { Server, Socket } from 'socket.io';
 import { verifyJwt } from '../core/auth/tokens';
 import { platformSessionRefusal } from '../core/auth/platformSessionPolicy';
 import { serviceRealm } from '../core/realm/realm';
-import { credentialRefusal, effectiveLegacyRole, principalOf } from '../middlewares/authMiddleware';
+import { credentialRefusal, effectiveLegacyRole, isLearnerAccount, principalOf } from '../middlewares/authMiddleware';
 import { resolveUserPermissions } from '../core/rbac/resolve';
 import { canAccessDoubt, type DoubtViewerRole } from './doubtService';
 import User from '../models/User';
@@ -39,6 +39,8 @@ interface SocketPrincipal {
   role: string;
   /** Null only on a pre-tenancy (single-institute) deployment, or for a learner. */
   orgId: string | null;
+  /** A self-registered learner: gets their own notifications, joins no room. */
+  learner: boolean;
 }
 
 /**
@@ -73,7 +75,7 @@ export async function socketPrincipal(token: string): Promise<SocketPrincipal | 
     resolveUserPermissions({ ...(user as object), orgId } as never),
   );
   const role = effectiveLegacyRole(user.role as string | undefined, access) ?? 'student';
-  return { id: String(decoded.id), role, orgId };
+  return { id: String(decoded.id), role, orgId, learner: isLearnerAccount(user) };
 }
 
 class SocketService {
@@ -158,7 +160,7 @@ class SocketService {
       socketPrincipal(String(token))
         .then((principal) => {
           if (!principal) return next(new Error('Authentication error: Invalid token'));
-          (socket as any).user = { id: principal.id, role: principal.role, orgId: principal.orgId };
+          (socket as any).user = { id: principal.id, role: principal.role, orgId: principal.orgId, learner: principal.learner };
           next();
         })
         .catch(() => next(new Error('Authentication error: Invalid token')));
@@ -210,6 +212,7 @@ class SocketService {
 
       // Join class room with validation
       socket.on('join_class', (classId: string) => {
+        if ((socket as any).user?.learner) return socket.emit('error', { message: 'Not allowed' });
         if (!classId || typeof classId !== 'string' || classId.length > 100) {
           return socket.emit('error', { message: 'Invalid class ID' });
         }
