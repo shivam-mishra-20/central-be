@@ -336,7 +336,8 @@ class MemoryQuery implements PromiseLike<any> {
     return this;
   }
   limit(n: number): this {
-    this.limitN = n;
+    // As in MongoDB, a limit of 0 is no limit.
+    this.limitN = n || null;
     return this;
   }
   skip(n: number): this {

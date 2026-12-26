@@ -180,7 +180,12 @@ router.get('/students', authMiddleware, async (req: AuthRequest, res: Response) 
     }
 
     const { batch, classLevel, search } = req.query;
-    const { page, limit } = paging(req.query);
+    // A caller that asks for no page gets everyone. The 50 it used to get
+    // looked like the whole class: students past it could not be picked for a
+    // test or given marks. (The platform keeps its bounded pages.)
+    const everyone =
+      serviceRealm() !== 'platform' && req.query.limit === undefined && req.query.page === undefined;
+    const { page, limit } = everyone ? { page: 1, limit: 0 } : paging(req.query);
 
     const filter: any = {
       role: 'student',
@@ -224,7 +229,7 @@ router.get('/students', authMiddleware, async (req: AuthRequest, res: Response) 
       students,
       total,
       page,
-      totalPages: Math.ceil(total / limit)
+      totalPages: everyone ? 1 : Math.ceil(total / limit)
     });
   } catch (error) {
     console.error('Error fetching students:', error);

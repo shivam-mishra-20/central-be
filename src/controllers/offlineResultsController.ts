@@ -10,6 +10,7 @@ import {
   canManageTest,
   canWorkOnTest,
   forViewer,
+  isAdminAccount,
   isOfflineTestsAdmin,
   isAssignedTeacher,
 } from '../services/offlineTests/access';
@@ -23,7 +24,7 @@ import {
   removeAssignment,
   type Outgoing,
 } from '../services/offlineTests/checking';
-import { hasResults, resultsStatusOf, withBlanksAbsent } from '../services/offlineTests/rules';
+import { hasResults, keepUnsentRows, resultsStatusOf, withBlanksAbsent } from '../services/offlineTests/rules';
 import { actorOf, presentChecking } from './offlineChecksController';
 
 /*
@@ -165,6 +166,34 @@ function applyAssignmentFields(test: any, body: any): void {
   }
 }
 
+/**
+ * A test for named students names students of its class.
+ *
+ * Picking students and then changing the class left the first ones selected and
+ * out of sight, so they were saved with the test, told about it and shown it.
+ * Students already named (`before`) stay: someone who has moved up since keeps
+ * the test they sat.
+ */
+async function dropStudentsOfOtherClasses(test: any, before: ReadonlySet<string>): Promise<void> {
+  if (test.assignmentType !== 'students' || !test.assignedStudents?.length) return;
+  const added = test.assignedStudents.filter((id: any) => !before.has(String(id)));
+  if (added.length === 0) return;
+  const inClass = await User.find({
+    _id: { $in: added },
+    role: 'student',
+    ...INSTITUTE_ACCOUNT_CLAUSE,
+    classLevel: { $in: buildClassVariants(test.class) },
+  })
+    .select('_id')
+    .lean();
+  const allowed = new Set([...before, ...inClass.map((s: any) => String(s._id))]);
+  const named = test.assignedStudents.filter((id: any) => allowed.has(String(id)));
+  if (named.length === 0) {
+    throw new CheckingError(400, 'NO_STUDENTS_IN_CLASS', `Pick at least one student from ${test.class}.`);
+  }
+  test.assignedStudents = named;
+}
+
 // Send the "New Upcoming Test" notification once per test (guarded by
 // notifiedUpcoming) when the test is dated today or in the future.
 async function notifyUpcomingTest(test: any): Promise<void> {
@@ -213,6 +242,7 @@ export const createTest = async (req: Request, res: Response) => {
     });
 
     applyAssignmentFields(newTest, req.body);
+    await dropStudentsOfOtherClasses(newTest, new Set());
     if (hasResults(newTest)) newTest.resultsDeclaredAt = new Date();
     const outgoing = await applyAdminExtras(req, newTest);
 
@@ -241,8 +271,11 @@ export const getAllTests = async (req: Request, res: Response) => {
 
     const query: any = {};
     // Staff only (route guard). A teacher lists the tests they created and the
-    // ones they are assigned to check; an admin account lists all.
-    if (!isOfflineTestsAdmin(authUser)) {
+    // ones they are assigned to check; an admin account lists all. That holds
+    // for a teacher given Offline Tests too: this is the teacher's own list (the
+    // app's Offline Results), and the full one is the admin panel's
+    // GET /admin/tests. Here everyone's tests looked like their own.
+    if (!isAdminAccount(authUser)) {
       query.$or = [{ createdBy: String(authUser.id) }, { 'checking.teacherId': String(authUser.id) }];
     }
     if (className) query.class = className;
@@ -396,7 +429,11 @@ export const updateTestResults = async (req: Request, res: Response) => {
       (test.studentResults || []).filter((r: any) => r?.isAbsent).map((r: any) => String(r.studentId))
     );
 
-    test.studentResults = studentResults;
+    test.studentResults = keepUnsentRows(
+      (test.toObject().studentResults || []) as IStudentResult[],
+      studentResults,
+      test,
+    );
     // Saving marks declares the results (they are visible from now on); the
     // first save stamps when, for the admins' "declared this week".
     if (!hasResults(test)) test.resultsDeclaredAt = null;
@@ -455,6 +492,11 @@ export const updateTestProperties = async (req: Request, res: Response) => {
 
     // If maxMarks changed, we should recalculate percentages for existing students
     const maxMarksChanged = test.maxMarks !== maxMarks;
+    const alreadyNamed = new Set(
+      normalizeClassValue(test.class) === normalizeClassValue(className)
+        ? (test.assignedStudents || []).map(String)
+        : [],
+    );
 
     test.testName = testName;
     test.testDate = testDate;
@@ -464,6 +506,7 @@ export const updateTestProperties = async (req: Request, res: Response) => {
     test.maxMarks = maxMarks;
 
     applyAssignmentFields(test, req.body);
+    await dropStudentsOfOtherClasses(test, alreadyNamed);
     const outgoing = await applyAdminExtras(req, test);
 
     if (maxMarksChanged && test.studentResults && test.studentResults.length > 0) {

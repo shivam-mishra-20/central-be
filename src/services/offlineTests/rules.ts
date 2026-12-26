@@ -136,6 +136,44 @@ export function withBlanksAbsent<T>(rows: T[]): T[] {
   });
 }
 
+/** The parts of a saved entry that say whose it is. */
+interface OwnedRow {
+  studentId?: unknown;
+  isAbsent?: unknown;
+}
+
+/**
+ * What a marks save stores: the rows sent, plus every saved row the request
+ * leaves out.
+ *
+ * A client sends the students on its screen, and that list can be short: a
+ * student who changed class or batch is no longer on it, and an app that asked
+ * for one page of a big class never had them all. Leaving a student out is not
+ * an instruction to delete their marks, and no client has one.
+ *
+ * The one row that goes: an Absent saved for somebody a test for named
+ * students does not name. It is left over from when the test was for the whole
+ * class, and it would list them in a test that was never theirs.
+ */
+export function keepUnsentRows<T extends OwnedRow>(
+  saved: readonly T[] | null | undefined,
+  sent: readonly T[],
+  test: { assignmentType?: unknown; assignedStudents?: readonly unknown[] | null },
+): T[] {
+  const idOf = (row: T) => String(row?.studentId ?? '');
+  const sentIds = new Set(sent.map(idOf));
+  const named =
+    test.assignmentType === 'students' && test.assignedStudents?.length
+      ? new Set(test.assignedStudents.map(String))
+      : null;
+  const unsent = (saved ?? []).filter(
+    (row) =>
+      !sentIds.has(idOf(row)) &&
+      !(named && row.isAbsent === true && !named.has(idOf(row))),
+  );
+  return [...sent, ...unsent];
+}
+
 /** How many students have a saved entry, and how many of those were absent. */
 export function countStudents(test: { studentResults?: unknown }): {
   studentCount: number;

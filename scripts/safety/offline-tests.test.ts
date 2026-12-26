@@ -23,6 +23,7 @@ import {
   type Harness,
   type TestUser,
 } from './scheduleRouteHarness'; // first: it blanks .env
+import './fakeBucket';
 import { matches, rowsIn, seed } from './memoryModels';
 import {
   countStudents,
@@ -30,6 +31,7 @@ import {
   formatDeadline,
   freshReminders,
   isOverdue,
+  keepUnsentRows,
   istWeek,
   resultsStatusFilter,
   resultsStatusOf,
@@ -47,6 +49,18 @@ function eq(label: string, actual: unknown, expected: unknown): boolean {
   const a = JSON.stringify(actual);
   const e = JSON.stringify(expected);
   return check(label, a === e, `expected ${e}\n      got      ${a}`);
+}
+
+// teacherRoutes also carries the AI content tools, whose queue dials Redis at
+// import. None of them is called here.
+{
+  const path = require.resolve('../../src/controllers/aiContentController');
+  require.cache[path] = {
+    id: path,
+    filename: path,
+    loaded: true,
+    exports: new Proxy({}, { get: () => () => undefined }),
+  } as any;
 }
 
 /** Notices sent through sendStaffNotifications since `from`: [ids, title, body]. */
@@ -1308,6 +1322,191 @@ async function readers(
   eq('the leaderboard still reads', board.status, 200);
 }
 
+/**
+ * Reported 2026-12-26: marks that vanish on a second save, tests for one
+ * student that carry others, and teachers who see every teacher's tests.
+ */
+async function marksAndAudience(h: Harness, p: People): Promise<void> {
+  section('Saving marks never removes a student the request leaves out');
+  const row = (studentId: string, marksObtained: number, isAbsent = false) => ({
+    studentId,
+    studentName: studentId,
+    marksObtained,
+    percentage: isAbsent ? 0 : marksObtained * 10,
+    grade: isAbsent ? 'AB' : 'A',
+    isAbsent,
+  });
+  const forClass = { assignmentType: 'class', assignedStudents: [] };
+  const kept = (saved: any[], sentRows: any[], test: any) =>
+    keepUnsentRows(saved, sentRows, test).map((r: any) => [
+      r.studentId,
+      r.isAbsent ? 'AB' : r.marksObtained,
+    ]);
+  eq(
+    'sent rows win, unsent ones stay',
+    kept([row('a', 7), row('b', 8), row('c', 0, true)], [row('a', 9)], forClass),
+    [
+      ['a', 9],
+      ['b', 8],
+      ['c', 'AB'],
+    ],
+  );
+  eq(
+    'a test for named students: an unsent Absent of anyone else is dropped, a mark is not',
+    kept(
+      [row('a', 7), row('b', 8), row('c', 0, true), row('d', 0, true)],
+      [row('a', 9)],
+      { assignmentType: 'students', assignedStudents: ['a', 'd'] },
+    ),
+    [
+      ['a', 9],
+      ['b', 8],
+      ['d', 'AB'],
+    ],
+  );
+
+  // A class of 60, marked, then saved again by an app that was sent 50.
+  const klass = seed(
+    'User',
+    Array.from({ length: 60 }, (_, i) => ({
+      name: `Pupil ${String(i + 1).padStart(2, '0')}`,
+      email: `pupil${i + 1}@test.local`,
+      role: 'student',
+      status: 'approved',
+      classLevel: 'Class 8',
+      batch: i % 2 ? 'ICSE' : '',
+    })),
+  );
+  const made = await h.call('POST', '/api/offline-results/tests', p.creator, {
+    testName: 'Class 8 Weekly',
+    testDate: addDays(todayKey(), -1),
+    class: 'Class 8',
+    subject: 'Maths',
+    maxMarks: 10,
+    assignmentType: 'class',
+  });
+  eq('the test is made', made.status, 201);
+  const saveMarks = (rows: unknown[]) =>
+    h.call(
+      'PUT',
+      `/api/offline-results/tests/${made.body._id}/results`,
+      p.creator,
+      { studentResults: rows },
+    );
+  await saveMarks(klass.map((s) => row(String(s._id), 7)));
+  await saveMarks(klass.slice(0, 50).map((s) => row(String(s._id), 8)));
+  const stored = rowsIn('TestResult').find(
+    (r) => String(r._id) === made.body._id,
+  )!.studentResults as any[];
+  eq('all 60 are still there', stored.length, 60);
+  eq(
+    'the ten left out keep their marks',
+    stored.slice(50).map((r) => r.marksObtained),
+    Array(10).fill(7),
+  );
+  eq('the others have the new ones', stored[0].marksObtained, 8);
+
+  section('A teacher asking for students gets all of them');
+  const everyone = await h.call(
+    'GET',
+    '/api/teacher/students?classLevel=Class%208&status=approved',
+    p.creator,
+  );
+  eq('no limit asked for: the whole class', everyone.body.students.length, 60);
+  eq('and says so', [everyone.body.total, everyone.body.totalPages], [60, 1]);
+  const paged = await h.call(
+    'GET',
+    '/api/teacher/students?classLevel=8&page=2&limit=25',
+    p.creator,
+  );
+  eq(
+    'asking for pages still pages',
+    [paged.body.students.length, paged.body.page, paged.body.totalPages],
+    [25, 2, 3],
+  );
+
+  section('A test for named students names only students of its class');
+  const other = seedUser({
+    name: 'Zoya Other',
+    role: 'student',
+    classLevel: 'Class 12',
+  });
+  const pupil = String(klass[0]._id);
+  const pupil2 = String(klass[1]._id);
+  const named = (ids: string[], extra: Record<string, unknown> = {}) => ({
+    testName: 'Retest',
+    testDate: addDays(todayKey(), 1),
+    class: '8',
+    subject: 'Maths',
+    maxMarks: 10,
+    assignmentType: 'students',
+    assignedStudents: ids,
+    ...extra,
+  });
+  const mark = sent.length;
+  const retest = await h.call(
+    'POST',
+    '/api/offline-results/tests',
+    p.creator,
+    named([pupil, String(other._id)]),
+  );
+  eq('one picked in another class is left out', retest.body.assignedStudents, [
+    pupil,
+  ]);
+  eq(
+    'and is not told about it',
+    sent
+      .slice(mark)
+      .filter((s) => s.fn === 'sendStudentNotifications')
+      .flatMap((s) => (s.args as [string[]])[0].map(String)),
+    [pupil],
+  );
+  const nobody = await h.call(
+    'POST',
+    '/api/offline-results/tests',
+    p.creator,
+    named([String(other._id)]),
+  );
+  eq('nobody from the class: refused', [nobody.status, nobody.body.code], [
+    400,
+    'NO_STUDENTS_IN_CLASS',
+  ]);
+  // A pupil who has since moved up keeps the test they were given.
+  klass[0].classLevel = 'Class 9';
+  const edited = await h.call(
+    'PUT',
+    `/api/offline-results/tests/${retest.body._id}`,
+    p.creator,
+    named([pupil, pupil2]),
+  );
+  eq('someone already named stays after changing class', edited.body.assignedStudents, [
+    pupil,
+    pupil2,
+  ]);
+  const moved = await h.call(
+    'PUT',
+    `/api/offline-results/tests/${retest.body._id}`,
+    p.creator,
+    named([pupil, pupil2], { class: 'Class 9' }),
+  );
+  eq('a test moved to another class keeps only that class', moved.body.assignedStudents, [
+    pupil,
+  ]);
+
+  section('Offline Tests access is for the admin panel, not the teacher’s own list');
+  const granted = seedUser({
+    name: 'Gita Granted',
+    role: 'teacher',
+    adminFeatures: ['offlineTests'],
+  });
+  const own = await h.call('GET', '/api/offline-results/tests', granted);
+  eq('her list: her own tests (none)', ids(own.body), []);
+  const panel = await h.call('GET', '/api/offline-results/admin/tests', granted);
+  check('the admin panel still lists every test', panel.body.items.length > 5);
+  const all = await h.call('GET', '/api/offline-results/tests', p.admin);
+  check('an admin account still lists every test', all.body.length > 5);
+}
+
 async function reminders(
   h: Harness,
   p: People,
@@ -1509,6 +1708,7 @@ async function main(): Promise<void> {
   const h = await bootRoutes({
     '/api/offline-results': require('../../src/routes/api/offlineResultsRoutes')
       .default,
+    '/api/teacher': require('../../src/routes/api/teacherRoutes').default,
   });
   try {
     await adminList(h, people);
@@ -1517,6 +1717,7 @@ async function main(): Promise<void> {
     await readers(h, people, tests);
     await reminders(h, people, tests);
     await overdueInList(h, people, tests);
+    await marksAndAudience(h, people);
   } finally {
     await h.close();
   }
