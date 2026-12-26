@@ -1024,7 +1024,7 @@ export async function listAttemptsForUser(userId: string, opts: { published?: bo
   const attempts = await Attempt.find(criteria)
     .sort({ submittedAt: -1, createdAt: -1 })
     .populate('examId', 'title classLevel sections subject meta')
-    .populate('practiceTestId', 'title subjects')
+    .populate('practiceTestId', 'title filters.subjects')
     .lean();
 
   // Exclude orphaned attempts whose exam (or practice test) has been deleted.
@@ -1090,8 +1090,8 @@ export async function listAttemptsForUser(userId: string, opts: { published?: bo
     // questions; a practice test's from the subjects it was built from.
     const subject = isPracticeTest
       ? subjectLabel(
-          Array.isArray((a.practiceTestId as any)?.subjects)
-            ? (a.practiceTestId as any).subjects
+          Array.isArray((a.practiceTestId as any)?.filters?.subjects)
+            ? (a.practiceTestId as any).filters.subjects
             : [],
         )
       : id

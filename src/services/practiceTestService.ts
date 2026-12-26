@@ -382,7 +382,9 @@ export async function createPracticeTest(
     actualQuestionCount: questions.length,
     questionIds: questions,
     duration,
-    markingScheme,
+    // A wrong answer takes marks away. Older app versions sent what the student
+    // typed, so "1" gave a mark for every wrong answer.
+    markingScheme: { ...markingScheme, incorrect: 0 - Math.abs(Number(markingScheme.incorrect) || 0) },
     preset,
     status: 'created',
     insufficientQuestionsWarning: warning,

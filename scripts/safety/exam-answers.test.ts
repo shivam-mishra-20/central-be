@@ -174,6 +174,14 @@ async function run(h: Harness): Promise<void> {
   eq('right and wrong', await marksOf({ chosenOptionId: optA }, { textAnswer: JSON.stringify([optA]) }), [200, 3, 8]);
   eq('only marked for review', await marksOf(null, null), [200, 0, 8]);
   eq('every choice taken back', await marksOf({ chosenOptionId: optA }, { textAnswer: '[]' }), [200, 4, 8]);
+
+  section('Practice in the list of my tests');
+  // The memory models do not follow links, so the row holds what the link gives.
+  const practice = { _id: id(), title: 'Practice: Motion', filters: { subjects: ['Physics', 'Chemistry'] } };
+  seed('Attempt', [{ _id: id(), userId: asha._id, practiceTestId: practice, status: 'in-progress', answers: [] }]);
+  const list = (await h.call('GET', '/api/attempts/mine', asha)).body as any[];
+  const row = list.find((x) => x.isPracticeTest);
+  eq('it says its subjects', [row?.examTitle, row?.subject], ['Practice: Motion', 'Physics, Chemistry']);
 }
 
 async function main(): Promise<void> {
