@@ -303,6 +303,13 @@ async function main() {
   const q = rowsIn('Doubt')[0].messages[0];
   await h.call('POST', `/api/doubts/${doubtId}/messages`, neha, { message: 'See page 40', replyTo: String(q._id) });
   const answer = rowsIn('Doubt')[0].messages[1];
+  check('the pair’s own thread is found from the person',
+    (await h.call('POST', `${base}/direct`, aarav, { userId: id(neha) })).body.doubtId === doubtId &&
+      (await h.call('POST', `${base}/direct`, neha, { userId: id(aarav) })).body.doubtId === doubtId &&
+      (await h.call('POST', `${base}/direct`, riya, { userId: id(neha) })).body.doubtId === null);
+  emitted.length = 0;
+  await h.call('PUT', `/api/doubts/${doubtId}/read`, neha);
+  check('reading it is heard by both sides', emitted[0]?.event === 'doubt_read' && emitted[0].data.by === 'teacher' && emitted[0].to.includes(id(aarav)));
   check('a reply can quote', answer.replyTo?.senderName === 'Aarav Singh' && answer.replyTo.text === 'Sir, Q3 please', JSON.stringify(answer));
   check('a message without one is stored as before', !('replyTo' in q) || q.replyTo === undefined);
   emitted.length = 0;

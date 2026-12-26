@@ -21,6 +21,7 @@ import ChatBlock from '../../models/ChatBlock';
 import ChatConversation, { type IChatConversation } from '../../models/ChatConversation';
 import ChatMember, { type IChatMember } from '../../models/ChatMember';
 import ChatMessage, { type IChatMessage } from '../../models/ChatMessage';
+import Doubt from '../../models/Doubt';
 import FileMetadata from '../../models/FileMetadata';
 import Notification from '../../models/Notification';
 import User from '../../models/User';
@@ -482,7 +483,8 @@ function readByAll(rows: { user: unknown; lastReadAt?: Date | null }[], viewerId
 
 const directKeyOf = (a: string, b: string) => [a, b].sort().join(':');
 
-export type DirectTarget = { thread: 'doubt' } | { thread: 'chat'; conversationId: string };
+/** `doubtId` is null while the two have never written to each other. */
+export type DirectTarget = { thread: 'doubt'; doubtId: string | null } | { thread: 'chat'; conversationId: string };
 
 /** The chat between the viewer and `userId`, made if they have none yet. */
 export async function openDirect(viewer: ChatViewer, userId: unknown): Promise<DirectTarget> {
@@ -493,7 +495,14 @@ export async function openDirect(viewer: ChatViewer, userId: unknown): Promise<D
   if (!mayMessage(viewer.role, person.role)) {
     throw new ChatRefused(403, 'You cannot message this person.', 'NOT_ALLOWED');
   }
-  if (usesDoubtThread(viewer.role, person.role)) return { thread: 'doubt' };
+  if (usesDoubtThread(viewer.role, person.role)) {
+    const pair =
+      viewer.role === 'student'
+        ? { student: viewer.id, teacher: person.id }
+        : { student: person.id, teacher: viewer.id };
+    const doubt = await Doubt.findOne({ ...pair, ...tenantScope() }).select('_id').lean();
+    return { thread: 'doubt', doubtId: doubt ? String(doubt._id) : null };
+  }
 
   const directKey = directKeyOf(viewer.id, person.id);
   let conversation = await ChatConversation.findOne({ directKey, ...tenantScope() });

@@ -926,6 +926,14 @@ router.put('/:id/read', authMiddleware, async (req: AuthRequest, res: Response) 
     }
     await doubt.save();
 
+    // Its own event, like `doubt_reaction`: an older app takes any
+    // `doubt_updated` for a new message.
+    SocketService.emitToUsers(
+      [String(doubt.student), ...(doubt.teacher ? [String(doubt.teacher)] : [])],
+      'doubt_read',
+      { doubtId: String(doubt._id), by: req.user?.role === 'student' ? 'student' : 'teacher', readAt: now },
+    );
+
     return res.json({ success: true, readAt: now });
   } catch (error) {
     console.error('Error marking doubt read:', error);
