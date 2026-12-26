@@ -284,8 +284,12 @@ export const registrationPolicy = async (req: Request, res: Response) => {
 };
 
 export const login = async (req: Request, res: Response) => {
-  const { email, password } = req.body;
-  const lcEmail = typeof email === 'string' ? email.toLowerCase() : email;
+  const { email, password } = req.body ?? {};
+  // Text only: an object here would be read as a database query.
+  if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
+    return res.status(400).json({ message: 'Email and password are required' });
+  }
+  const lcEmail = email.toLowerCase();
   try {
     const user = await User.findOne({ email: lcEmail });
 

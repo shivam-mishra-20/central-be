@@ -109,16 +109,10 @@ router.get('/:leaveId', authMiddleware, async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Leave not found' });
     }
 
-    // Teachers can only view their own leaves
-    if (user.role === 'teacher') {
-      const isOwnLeave = 
-        leave.teacherId === user.id ||
-        leave.teacherId === user._id?.toString() ||
-        leave.teacherId === user.firebaseUid;
-      
-      if (!isOwnLeave) {
-        return res.status(403).json({ error: 'Not authorized to view this leave' });
-      }
+    // As in the list: your own, or everyone's for someone who decides leave.
+    const isOwnLeave = [user.id, user._id?.toString(), user.firebaseUid].includes(leave.teacherId);
+    if (!isOwnLeave && !(await staffHolds(req, 'leaves.approve'))) {
+      return res.status(403).json({ error: 'Not authorized to view this leave' });
     }
 
     res.json(leave);
@@ -351,6 +345,10 @@ router.get('/check/:teacherId', authMiddleware, async (req: Request, res: Respon
   try {
     const { teacherId } = req.params;
     const { date } = req.query;
+    // Why a teacher is away is between them and whoever decides leave.
+    if (!['teacher', 'admin'].includes((req as any).user?.role)) {
+      return res.status(403).json({ error: 'Not authorized' });
+    }
 
     if (!date) {
       return res.status(400).json({ error: 'Date parameter is required' });
@@ -367,7 +365,7 @@ router.get('/check/:teacherId', authMiddleware, async (req: Request, res: Respon
 
     res.json({
       onLeave: !!leave,
-      leave: leave || null
+      leave: (await staffHolds(req, 'leaves.approve')) ? leave || null : null,
     });
   } catch (error: any) {
     console.error('Error checking leave:', error);

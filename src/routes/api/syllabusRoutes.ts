@@ -176,6 +176,10 @@ router.get('/metadata', authMiddleware, async (req: Request, res: Response) => {
 // Get a specific syllabus by ID
 router.get('/:syllabusId', authMiddleware, async (req: Request, res: Response) => {
   try {
+    // Students get their own class's from the list above; one by id is staff's.
+    if (!['teacher', 'admin'].includes((req as any).user?.role)) {
+      return res.status(403).json({ error: 'Not authorized' });
+    }
     const syllabus = await Syllabus.findById(req.params.syllabusId);
 
     if (!syllabus) {

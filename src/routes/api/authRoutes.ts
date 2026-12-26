@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { register, registrationPolicy, login, me, publicRegister, publicTeacherRegister, changePassword, updateProfile, uploadProfileImage, publicUploadProfileImage, publicStudentBatchConfig, deleteAccount } from '../../controllers/authController';
 import { learnerRegister } from '../../controllers/learnerController';
 import { authMiddleware } from '../../middlewares/authMiddleware';
-import { authLimiter, guardianVerifyLimiter, uploadLimiter } from '../../middlewares/rateLimiter';
+import { authLimiter, loginAccountLimiter, loginNetworkLimiter, guardianVerifyLimiter, uploadLimiter } from '../../middlewares/rateLimiter';
 import multer from 'multer';
 import { preservingTenantContextOn } from '../../core/tenancy/requestContext';
 
@@ -42,7 +42,7 @@ router.post('/learner-register', authLimiter, learnerRegister);
 // avoids client-side Firebase Storage rule failures.
 router.post('/public-profile-image', uploadLimiter, upload.single('image'), publicUploadProfileImage);
 router.get('/public-student-batch-config', publicStudentBatchConfig);
-router.post('/login', authLimiter, login);
+router.post('/login', loginNetworkLimiter, loginAccountLimiter, authLimiter, login);
 router.get('/me', authMiddleware, me);
 router.post('/change-password', authMiddleware, changePassword);
 router.patch('/profile', authMiddleware, updateProfile);

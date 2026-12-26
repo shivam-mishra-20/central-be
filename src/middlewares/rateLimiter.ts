@@ -118,6 +118,38 @@ export const authLimiter = rateLimit({
 });
 
 /**
+ * Password guessing that `authLimiter` cannot see: it counts one network's
+ * tries at one account, so a list of accounts from one network, or one account
+ * from many networks, never reached it. Only failed sign-ins count, and both
+ * are far above what a school behind one connection gets wrong.
+ */
+export const loginNetworkLimiter = rateLimit({
+  windowMs: envNumber('AUTH_RATE_LIMIT_WINDOW_MS', 15 * 60 * 1000),
+  max: envNumber('LOGIN_NETWORK_RATE_LIMIT_MAX', 300),
+  message: 'Too many failed sign-ins from this network, please try again later',
+  standardHeaders: false,
+  legacyHeaders: false,
+  store: createRedisStore('rl:login-net:'),
+  passOnStoreError: true,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => req.ip || 'unknown',
+  validate: false,
+});
+export const loginAccountLimiter = rateLimit({
+  windowMs: envNumber('AUTH_RATE_LIMIT_WINDOW_MS', 15 * 60 * 1000),
+  max: envNumber('LOGIN_ACCOUNT_RATE_LIMIT_MAX', 100),
+  message: 'Too many failed sign-ins for this account, please try again later',
+  standardHeaders: false,
+  legacyHeaders: false,
+  store: createRedisStore('rl:login-acct:'),
+  passOnStoreError: true,
+  skipSuccessfulRequests: true,
+  skip: (req) => typeof req.body?.email !== 'string',
+  keyGenerator: (req) => String(req.body.email).toLowerCase().trim(),
+  validate: false,
+});
+
+/**
  * Creating, editing, approving and inviting accounts on the platform, where a
  * refused email may belong to another institute. Only REFUSED emails and codes
  * count (core/accounts/uniqueness marks them), so entering a long list of

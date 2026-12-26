@@ -9,6 +9,9 @@ interface AuthRequest extends Request {
 
 const router = Router();
 
+/** Anyone who is not staff: they see published lectures only. */
+const isStudent = (req: AuthRequest) => req.user?.role !== 'teacher' && req.user?.role !== 'admin';
+
 // GET - Fetch lectures (filtered by teacher, subject, class)
 router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
@@ -27,6 +30,7 @@ router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
     if (classLevel) filter.classLevel = classLevel;
     if (chapter) filter.chapter = chapter;
     if (status) filter.status = status;
+    if (isStudent(req)) filter.status = 'published';
 
     const skip = (Number(page) - 1) * Number(limit);
 
@@ -42,7 +46,14 @@ router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
 
     // Get unique subjects and chapters for filters
     const filterOptions = await Lecture.aggregate([
-      { $match: req.user?.role === 'teacher' ? { instructor: req.user._id } : {} },
+      {
+        $match:
+          req.user?.role === 'teacher'
+            ? { instructor: req.user._id }
+            : isStudent(req)
+              ? { status: 'published' }
+              : {},
+      },
       {
         $group: {
           _id: null,
@@ -74,6 +85,7 @@ router.get('/hierarchy', authMiddleware, async (req: AuthRequest, res: Response)
     if (req.user?.role === 'teacher') {
       filter.instructor = req.user._id;
     }
+    if (isStudent(req)) filter.status = 'published';
 
     const hierarchy = await Lecture.aggregate([
       { $match: filter },
@@ -137,7 +149,8 @@ router.get('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
     const lecture = await Lecture.findById(req.params.id)
       .populate('instructor', 'name email');
 
-    if (!lecture) {
+    // A draft does not exist for a student.
+    if (!lecture || (isStudent(req) && lecture.status !== 'published')) {
       return res.status(404).json({ error: 'Lecture not found' });
     }
 
