@@ -208,10 +208,10 @@ legacy role bridge never grants, so `safety:permission-equivalence` is unchanged
 
 ## The contract diff, 2026-12-22 → 2026-12-26 (security fixes, chat)
 
-`api-contract-2026-12-26.txt`, 798 → 818: **20 additions, no removals, 4
-guards tightened.** The additions are `/api/chat/*` (direct messages and
-groups) and `PUT /api/doubts/:id/messages/:messageId/reaction`. The rules for
-who may call them are in `services/chat/chatService.ts`, not in a guard. The
+`api-contract-2026-12-26.txt`, 798 → 823: **25 additions, no removals, 4
+guards tightened.** The additions are `/api/chat/*` (direct messages,
+groups, blocking and reporting) and `PUT /api/doubts/:id/messages/:messageId/reaction`. The rules for
+who may call them are in `services/chat/`, not in a guard. The
 four that changed:
 
 - `POST /api/auth/login` also counts wrong passwords per network and per

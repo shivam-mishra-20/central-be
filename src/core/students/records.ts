@@ -14,6 +14,7 @@ import Attempt from '../../models/Attempt';
 import Attendance from '../../models/Attendance';
 import AttendanceRule from '../../models/AttendanceRule';
 import Bookmark from '../../models/Bookmark';
+import ChatBlock from '../../models/ChatBlock';
 import ChatMember from '../../models/ChatMember';
 import ChatMessage from '../../models/ChatMessage';
 import CourseProgress from '../../models/CourseProgress';
@@ -60,6 +61,8 @@ export const STUDENT_BELONGINGS: StudentReference[] = [
   { model: Bookmark, path: 'studentId' },
   { model: AttendanceRule, path: 'userId' },
   { model: ChatMember, path: 'user' },
+  { model: ChatBlock, path: 'user' },
+  { model: ChatBlock, path: 'blocked' },
 ];
 
 /** Left as they are, with the reason. */
@@ -84,6 +87,8 @@ export const STUDENT_LEFT_BEHIND: Record<string, string> = {
   'Doubt.messages.sender': 'exists only with a doubt, which keeps the student',
   'ChatMessage.reactions.user': 'on someone else’s message, which stays',
   'ChatConversation.lastMessage.sender': 'exists only with a message, which keeps the student',
+  'ChatReport.reporter': 'a report keeps the names it was made with',
+  'ChatReport.reported': 'a report keeps the names it was made with',
   'Doubt.messages.reactions.user': 'exists only with a doubt, which keeps the student',
   'AttendancePunch.teacherId': 'only teachers’ punches are stored',
   'AttendancePunch.machineUserId': 'only teachers’ punches are stored',

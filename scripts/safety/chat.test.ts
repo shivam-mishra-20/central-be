@@ -192,6 +192,53 @@ async function main() {
   check('a teacher still can', (await h.call('POST', `${base}/conversations/${g}/messages`, vikram, { text: 'hi' })).status === 201);
   await h.call('PATCH', `${base}/conversations/${g}`, neha, { onlyTeachersPost: false });
 
+  section('Blocking');
+  const blockUrl = (user: any) => `${base}/blocks/${id(user)}`;
+  check('a student cannot block a teacher', (await h.call('PUT', blockUrl(neha), aarav)).body.code === 'CANNOT_BLOCK');
+  check('nor a teacher a student', (await h.call('PUT', blockUrl(aarav), neha)).body.code === 'CANNOT_BLOCK');
+  check('nor anyone themselves', (await h.call('PUT', blockUrl(riya), riya)).status === 404);
+  check('a classmate can be blocked, twice is once',
+    (await h.call('PUT', blockUrl(aarav), riya)).status === 200 && (await h.call('PUT', blockUrl(aarav), riya)).status === 200 && rowsIn('ChatBlock').length === 1);
+  const stopped = await h.call('POST', `${base}/conversations/${dm}/messages`, aarav, { text: 'hello?' });
+  check('the blocked one cannot write, and is not told why', stopped.status === 403 && stopped.body.code === 'NOT_ALLOWED' && !/block/i.test(stopped.body.error), JSON.stringify(stopped.body));
+  check('nor send a file', (await h.upload(`${base}/conversations/${dm}/files`, aarav, A_PDF)).status === 403);
+  check('the one who blocked is told to unblock first',
+    (await h.call('POST', `${base}/conversations/${dm}/messages`, riya, { text: 'hi' })).body.code === 'YOU_BLOCKED');
+  const riyaDm = (await h.call('GET', `${base}/conversations/${dm}`, riya)).body.conversation;
+  const aaravDm = (await h.call('GET', `${base}/conversations`, aarav)).body.conversations.find((c: any) => c.id === dm);
+  check('each side sees only its own part', riyaDm.blocked === true && !riyaDm.canPost && aaravDm.blocked === false && !aaravDm.canPost);
+  check('other chats are untouched', (await h.call('POST', `${base}/conversations/${g}/messages`, aarav, { text: 'still here' })).status === 201);
+  await h.call('DELETE', blockUrl(aarav), riya);
+  check('undone, they can write again', (await h.call('POST', `${base}/conversations/${dm}/messages`, aarav, { text: 'thanks' })).status === 201);
+
+  section('Reporting');
+  const bad = (await h.call('POST', `${base}/conversations/${dm}/messages`, aarav, { text: 'something rude' })).body.message;
+  const report = (user: any, body: any) => h.call('POST', `${base}/reports`, user, body);
+  check('a reason is needed', (await report(riya, { conversationId: dm, messageId: bad.id })).status === 400);
+  check('a message is reported, twice is once',
+    (await report(riya, { conversationId: dm, messageId: bad.id, reason: 'abusive', note: 'Please check' })).status === 201 &&
+      (await report(riya, { conversationId: dm, messageId: bad.id, reason: 'abusive' })).status === 201 && rowsIn('ChatReport').length === 1);
+  await new Promise((r) => setTimeout(r, 20));
+  const told = rowsIn('Notification').filter((n) => n.data?.type === 'chat_report');
+  check('the admins are told, without the words',
+    told.length > 0 && told.every((n) => String(n.userId) === id(admin)) && !JSON.stringify(told).includes('rude'), JSON.stringify(told));
+  check('not your own message', (await report(aarav, { conversationId: dm, messageId: bad.id, reason: 'spam' })).body.code === 'OWN_MESSAGE');
+  check('nor one you cannot see', (await report(kabir, { conversationId: dm, messageId: bad.id, reason: 'spam' })).status === 404);
+  check('a person, from a one-to-one chat', (await report(riya, { conversationId: dm, reason: 'spam' })).status === 201 && rowsIn('ChatReport').length === 2);
+  check('a group needs a message', (await report(riya, { conversationId: g, reason: 'spam' })).body.code === 'MESSAGE_REQUIRED');
+  check('only an admin sees them',
+    (await h.call('GET', `${base}/reports`, neha)).status === 403 && (await h.call('GET', `${base}/reports`, riya)).status === 403);
+  await h.call('DELETE', `${base}/conversations/${dm}/messages/${bad.id}`, aarav);
+  const reports = (await h.call('GET', `${base}/reports`, admin)).body.reports;
+  const kept = reports.find((r: any) => r.aboutMessage);
+  check('the words stay after the sender deletes them',
+    kept?.text === 'something rude' && kept.reported.name === 'Aarav Singh' && kept.reporter.name === 'Riya Sharma', JSON.stringify(reports));
+  check('a teacher cannot close one', (await h.call('PUT', `${base}/reports/${kept.id}/close`, neha)).status === 403);
+  await h.call('PUT', `${base}/reports/${kept.id}/close`, admin);
+  check('an admin can',
+    (await h.call('GET', `${base}/reports`, admin)).body.reports.length === 1 &&
+      (await h.call('GET', `${base}/reports?status=closed`, admin)).body.reports[0].id === kept.id);
+
   section('Deleting');
   check('not someone else’s', (await h.call('DELETE', `${base}/conversations/${g}/messages/${reply.id}`, aarav)).status === 403);
   check('a group admin can', (await h.call('DELETE', `${base}/conversations/${g}/messages/${ask.id}`, neha)).status === 200);
@@ -216,7 +263,8 @@ async function main() {
     for (const m of page.messages) seen.add(m.id);
     before = page.messages[page.messages.length - 1].id; more = page.hasMore; pages++;
   }
-  check('every message once, page by page, even at the same instant', seen.size === 46 && pages === 5, `${seen.size} in ${pages}`);
+  const total = rowsIn('ChatMessage').filter((m) => String(m.conversation) === dm).length;
+  check('every message once, page by page, even at the same instant', total > 45 && seen.size === total && pages === Math.ceil(total / 10), `${seen.size} in ${pages}`);
   check('a cursor from another chat is refused', (await h.call('GET', `${base}/conversations/${dm}/messages?before=${reply.id}`, aarav)).status === 400);
 
   section('Files');
@@ -263,6 +311,11 @@ async function main() {
   check('not by anyone outside it', (await h.call('PUT', `/api/doubts/${doubtId}/messages/${String(answer._id)}/reaction`, riya, { emoji: '🙏' })).status === 403);
   await h.call('DELETE', `/api/doubts/${doubtId}/messages/${String(q._id)}`, aarav);
   check('a deleted message leaves its quotes too', !JSON.stringify(rowsIn('Doubt')[0].messages).includes('Q3 please'));
+
+  check('a doubt message can be reported by the other person in it',
+    (await h.call('POST', `${base}/reports`, aarav, { doubtId, messageId: String(answer._id), reason: 'other' })).status === 201);
+  check('and by nobody else',
+    (await h.call('POST', `${base}/reports`, riya, { doubtId, messageId: String(answer._id), reason: 'other' })).status === 404);
 
   section('Notices');
   const notice = (body: string, conversationId = dm) =>

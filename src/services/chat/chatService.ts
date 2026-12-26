@@ -17,6 +17,7 @@ import mongoose, { Types } from 'mongoose';
 import { currentOrgId, tenantScope } from '../../core/tenancy';
 import { ownOrg } from '../../core/tenancy/queryScope';
 import { resolveFileUrl } from '../../core/storage/storageService';
+import ChatBlock from '../../models/ChatBlock';
 import ChatConversation, { type IChatConversation } from '../../models/ChatConversation';
 import ChatMember, { type IChatMember } from '../../models/ChatMember';
 import ChatMessage, { type IChatMessage } from '../../models/ChatMessage';
@@ -204,6 +205,42 @@ async function isMember(conversationId: string, userId: string): Promise<boolean
   return Boolean(await ChatMember.exists({ conversation: conversationId, user: userId }));
 }
 
+/** Between these two people: did the viewer block the other, did either block. */
+async function blocksWith(viewerId: string, otherIds: string[]): Promise<{ byViewer: Set<string>; either: Set<string> }> {
+  const byViewer = new Set<string>();
+  const either = new Set<string>();
+  if (!otherIds.length) return { byViewer, either };
+  const rows = await ChatBlock.find({
+    $or: [
+      { user: viewerId, blocked: { $in: otherIds } },
+      { user: { $in: otherIds }, blocked: viewerId },
+    ],
+  }).lean();
+  for (const row of rows) {
+    const mine = String(row.user) === viewerId;
+    const other = String(mine ? row.blocked : row.user);
+    either.add(other);
+    if (mine) byViewer.add(other);
+  }
+  return { byViewer, either };
+}
+
+const otherIn = (conversation: { directKey?: string }, viewerId: string) =>
+  String(conversation.directKey ?? '')
+    .split(':')
+    .find((id) => id !== viewerId);
+
+/** A one-to-one chat takes messages only while neither has blocked the other. */
+export async function refuseIfBlocked(viewer: ChatViewer, conversation: IChatConversation): Promise<void> {
+  const other = conversation.kind === 'direct' ? otherIn(conversation, viewer.id) : undefined;
+  if (!other) return;
+  const { byViewer, either } = await blocksWith(viewer.id, [other]);
+  if (byViewer.has(other)) {
+    throw new ChatRefused(403, 'You blocked this person. Unblock them to send a message.', 'YOU_BLOCKED');
+  }
+  if (either.has(other)) throw new ChatRefused(403, 'You cannot message this person.', 'NOT_ALLOWED');
+}
+
 export async function memberIdsOf(conversationId: unknown): Promise<string[]> {
   const rows = await ChatMember.find({ conversation: conversationId }).select('user').lean();
   return rows.map((r) => String(r.user));
@@ -308,6 +345,8 @@ export interface ChatConversationView {
   onlyTeachersPost: boolean;
   canManage: boolean;
   canPost: boolean;
+  /** Direct chats: the viewer blocked this person. */
+  blocked: boolean;
   muted: boolean;
   unread: number;
   lastMessage: { text: string; senderId: string | null; senderName: string; at: Date } | null;
@@ -322,6 +361,7 @@ function conversationView(
   member: Pick<IChatMember, 'isAdmin' | 'muted'>,
   other: ChatPerson | null,
   unread: number,
+  blocks: { byViewer: Set<string>; either: Set<string> },
 ): ChatConversationView {
   const staff = isStaff(viewer.role);
   const last = conversation.lastMessage;
@@ -336,7 +376,8 @@ function conversationView(
     memberCount: conversation.memberCount ?? 0,
     onlyTeachersPost: Boolean(conversation.onlyTeachersPost),
     canManage: conversation.kind === 'group' && staff && (member.isAdmin || viewer.role === 'admin'),
-    canPost: staff || !conversation.onlyTeachersPost,
+    canPost: (staff || !conversation.onlyTeachersPost) && !(other && blocks.either.has(other.id)),
+    blocked: Boolean(other && blocks.byViewer.has(other.id)),
     muted: Boolean(member.muted),
     unread,
     lastMessage: last?.at
@@ -357,10 +398,7 @@ function conversationView(
 
 /** Everyone else in these direct chats, by conversation id. */
 async function othersIn(conversations: Record<string, any>[], viewerId: string): Promise<Map<string, ChatPerson>> {
-  const otherId = (c: Record<string, any>) =>
-    String(c.directKey ?? '')
-      .split(':')
-      .find((id) => id !== viewerId);
+  const otherId = (c: Record<string, any>) => otherIn(c, viewerId);
   const direct = conversations.filter((c) => c.kind === 'direct');
   const people = await peopleByIds(direct.map(otherId).filter((id): id is string => Boolean(id)));
   const out = new Map<string, ChatPerson>();
@@ -389,6 +427,7 @@ export async function listConversations(viewer: ChatViewer): Promise<ChatConvers
   // A direct chat somebody opened and never wrote in is not a conversation yet.
   const shown = conversations.filter((c) => c.kind === 'group' || c.lastMessageAt);
   const others = await othersIn(shown, viewer.id);
+  const blocks = await blocksWith(viewer.id, [...others.values()].map((p) => p.id));
 
   return Promise.all(
     shown.map(async (c) => {
@@ -396,7 +435,7 @@ export async function listConversations(viewer: ChatViewer): Promise<ChatConvers
       const seen = member.lastReadAt ?? member.joinedAt;
       const nothingNew = !c.lastMessageAt || (seen && new Date(c.lastMessageAt) <= new Date(seen));
       const unread = nothingNew ? 0 : await ChatMessage.countDocuments(unreadFilter(member)).limit(MAX_UNREAD);
-      return conversationView(viewer, c, member, others.get(String(c._id)) ?? null, unread);
+      return conversationView(viewer, c, member, others.get(String(c._id)) ?? null, unread, blocks);
     }),
   );
 }
@@ -419,7 +458,14 @@ export async function conversationDetail(viewer: ChatViewer, conversationId: str
     .sort((a, b) => Number(isStaff(b.role)) - Number(isStaff(a.role)) || a.name.localeCompare(b.name));
   const other = conversation.kind === 'direct' ? (members.find((m) => m.id !== viewer.id) ?? null) : null;
   return {
-    conversation: conversationView(viewer, conversation.toObject(), member, other, 0),
+    conversation: conversationView(
+      viewer,
+      conversation.toObject(),
+      member,
+      other,
+      0,
+      await blocksWith(viewer.id, other ? [other.id] : []),
+    ),
     members,
     readAt: readByAll(rows, viewer.id),
   };
@@ -775,6 +821,7 @@ export async function sendMessage(viewer: ChatViewer, id: string, input: SendInp
   if (!access.canPost) {
     throw new ChatRefused(403, 'Only teachers can send messages here.', 'ONLY_TEACHERS_POST');
   }
+  await refuseIfBlocked(viewer, access.conversation);
   const conversationId = access.conversation._id as Types.ObjectId;
   const clientId = typeof input.clientId === 'string' ? input.clientId.slice(0, 64) || undefined : undefined;
   const alreadySent = async () =>

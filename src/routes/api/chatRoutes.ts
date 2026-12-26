@@ -14,7 +14,7 @@ import { messageLimiter, uploadLimiter } from '../../middlewares/rateLimiter';
 import { upload } from '../../middlewares/upload';
 import FileMetadata from '../../models/FileMetadata';
 import SocketService from '../../services/SocketService';
-import { sendChatNotification } from '../../services/notificationService';
+import { createAndSendNotification, sendChatNotification } from '../../services/notificationService';
 import {
   ChatRefused,
   accessTo,
@@ -33,6 +33,7 @@ import {
   openDirect,
   previewOf,
   readTimes,
+  refuseIfBlocked,
   removePerson,
   sendMessage,
   setGroupAdmin,
@@ -44,6 +45,8 @@ import {
   type ChatRole,
   type ChatViewer,
 } from '../../services/chat/chatService';
+import { blockPerson, closeReport, listReports, reportChat, unblockPerson } from '../../services/chat/chatSafety';
+import User from '../../models/User';
 
 const router = Router();
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
@@ -309,6 +312,66 @@ router.put(
   }),
 );
 
+// ── Blocking and reporting ──────────────────────────────────────────────────
+
+router.put(
+  '/blocks/:userId',
+  as(async (viewer, req, res) => {
+    await blockPerson(viewer, req.params.userId);
+    res.json({ success: true });
+  }),
+);
+
+router.delete(
+  '/blocks/:userId',
+  as(async (viewer, req, res) => {
+    await unblockPerson(viewer, req.params.userId);
+    res.json({ success: true });
+  }),
+);
+
+/** Never the words themselves: a notice shows on a locked phone. */
+async function tellAdmins(reportedName: string, reporterId: string): Promise<void> {
+  const admins = await User.find({ role: 'admin', _id: { $ne: reporterId } }).select('_id').lean();
+  await Promise.all(
+    admins.map((admin) =>
+      createAndSendNotification({
+        userId: String(admin._id),
+        type: 'general',
+        title: 'A message was reported',
+        body: `Someone reported ${reportedName}. Please take a look.`,
+        priority: 'high',
+        data: { type: 'chat_report', role: 'admin', screen: '/(teacher)/more/reported-messages' },
+      }),
+    ),
+  );
+}
+
+router.post(
+  '/reports',
+  messageLimiter,
+  as(async (viewer, req, res) => {
+    const report = await reportChat(viewer, req.body ?? {});
+    void tellAdmins(report.reportedName, viewer.id).catch((error) => console.error('[chat] report notice', error));
+    res.status(201).json({ success: true });
+  }),
+);
+
+router.get(
+  '/reports',
+  as(async (viewer, req, res) => {
+    res.json({ reports: await listReports(viewer, textIn(req.query.status)) });
+  }),
+);
+
+router.put(
+  '/reports/:id/close',
+  as(async (viewer, req, res) => {
+    await closeReport(viewer, req.params.id);
+    res.json({ success: true });
+  }),
+);
+
 // ── Files ───────────────────────────────────────────────────────────────────
 
 /** multer's own refusals (too large, wrong type) as an answer the app can show. */
@@ -328,6 +391,7 @@ router.post(
   as(async (viewer, req, res) => {
     const { conversation, canPost } = await accessTo(viewer, req.params.id);
     if (!canPost) throw new ChatRefused(403, 'Only teachers can send messages here.', 'ONLY_TEACHERS_POST');
+    await refuseIfBlocked(viewer, conversation);
     const file = (req as Request & { file?: Express.Multer.File }).file;
     if (!file || !ALLOWED_MIME_TYPES.includes(file.mimetype) || file.size > MAX_FILE_SIZE) {
       throw new ChatRefused(422, 'You can send photos and PDF files up to 10 MB.', 'BAD_FILE');
