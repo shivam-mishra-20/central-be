@@ -940,6 +940,8 @@ export function reactionOf(value: unknown): string | null {
 export async function setReaction(viewer: ChatViewer, id: string, messageId: string, value: unknown) {
   const emoji = reactionOf(value);
   const access = await accessTo(viewer, id);
+  // Taking a reaction back is always allowed.
+  if (emoji) await refuseIfBlocked(viewer, access.conversation);
   const message = await messageIn(access.conversation._id, messageId);
   const user = new Types.ObjectId(viewer.id);
   await ChatMessage.updateOne({ _id: message._id }, { $pull: { reactions: { user } } });
@@ -962,6 +964,7 @@ export async function setPinned(viewer: ChatViewer, id: string, messageId: strin
     await ChatConversation.updateOne({ _id: access.conversation._id }, { $unset: { pinned: 1 } });
     return null;
   }
+  await refuseIfBlocked(viewer, access.conversation);
   const message = await messageIn(access.conversation._id, messageId);
   const pinned = {
     messageId: message._id,

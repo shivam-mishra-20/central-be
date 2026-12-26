@@ -202,6 +202,9 @@ async function main() {
   const stopped = await h.call('POST', `${base}/conversations/${dm}/messages`, aarav, { text: 'hello?' });
   check('the blocked one cannot write, and is not told why', stopped.status === 403 && stopped.body.code === 'NOT_ALLOWED' && !/block/i.test(stopped.body.error), JSON.stringify(stopped.body));
   check('nor send a file', (await h.upload(`${base}/conversations/${dm}/files`, aarav, A_PDF)).status === 403);
+  const touch = (what: string, body: any) => h.call('PUT', `${base}/conversations/${dm}/${what}`, aarav, body);
+  check('nor react or pin', (await touch(`messages/${m1}/reaction`, { emoji: '👍' })).status === 403 && (await touch('pin', { messageId: m1 })).status === 403);
+  check('but can take a reaction back', (await touch(`messages/${m1}/reaction`, { emoji: null })).status === 200);
   check('the one who blocked is told to unblock first',
     (await h.call('POST', `${base}/conversations/${dm}/messages`, riya, { text: 'hi' })).body.code === 'YOU_BLOCKED');
   const riyaDm = (await h.call('GET', `${base}/conversations/${dm}`, riya)).body.conversation;
