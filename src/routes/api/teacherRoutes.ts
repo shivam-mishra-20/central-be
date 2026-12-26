@@ -1,5 +1,6 @@
 import { requireStaffPermission, staffHolds } from '../../middlewares/requirePermission';
 import { Router, Request, Response } from 'express';
+import { isValidObjectId } from 'mongoose';
 import User, { IUser } from '../../models/User';
 import Exam from '../../models/Exam';
 import Attempt from '../../models/Attempt';
@@ -12,10 +13,10 @@ import { requireModule } from '../../middlewares/requireModule';
 import { meterRequest } from '../../core/subscriptions/usage';
 import { buildClassVariants } from '../../utils/audienceTargeting';
 import { INSTITUTE_ACCOUNT_CLAUSE } from '../../utils/instituteAudience';
-import { tenantLookup } from '../../core/tenancy';
 import { tenantScope } from '../../core/tenancy';
 import { serviceRealm } from '../../core/realm/realm';
 import { accountFields } from '../../core/accounts/projection';
+import { performanceOf, studentReport } from '../../services/teacherReports';
 import {
   generate as aiContentGenerate,
   listHistory as aiContentListHistory,
@@ -292,102 +293,15 @@ router.get('/performance', authMiddleware, async (req: AuthRequest, res: Respons
     if (!(await mayReadStudents(req, 'results.read'))) {
       return res.status(403).json({ error: 'Access denied' });
     }
-
     const { batch, examId } = req.query;
-    const { page, limit } = paging(req.query);
-
-    // Get exams created by this teacher
-    const teacherExamIds = await Exam.find({ createdBy: req.user._id }).distinct('_id');
-
-    const matchFilter: any = {
-      exam: { $in: teacherExamIds },
-      status: 'submitted'
-    };
-
-    if (examId) matchFilter.exam = examId;
-
-    // Aggregate performance data
-    const performance = await Attempt.aggregate([
-      { $match: matchFilter },
-      // The plugin scopes Attempt but cannot reach inside a $lookup; this
-      // constrains the joined users to the same tenant under enforce, and is
-      // byte-identical to the previous stage under warn.
-      tenantLookup({
-        from: 'users',
-        localField: 'user',
-        foreignField: '_id',
-        as: 'student',
+    return res.json(
+      await performanceOf({
+        teacherId: req.user!._id,
+        batch: typeof batch === 'string' && batch ? batch : undefined,
+        examId: typeof examId === 'string' && examId ? examId : undefined,
+        ...paging(req.query),
       }),
-      { $unwind: '$student' },
-      {
-        $match: batch ? { 'student.batch': batch } : {}
-      },
-      {
-        $group: {
-          // _id IS the student's user id, so studentImage below can never be
-          // paired with a different student's row.
-          _id: '$user',
-          studentName: { $first: '$student.name' },
-          studentEmail: { $first: '$student.email' },
-          studentBatch: { $first: '$student.batch' },
-          studentImage: { $first: '$student.profileImage' },
-          totalAttempts: { $sum: 1 },
-          avgScore: { $avg: '$score' },
-          maxScore: { $max: '$score' },
-          totalCorrect: { $sum: '$correctAnswers' },
-          totalWrong: { $sum: '$wrongAnswers' },
-          totalQuestions: { $sum: '$totalQuestions' }
-        }
-      },
-      {
-        $addFields: {
-          accuracy: {
-            $cond: {
-              if: { $gt: ['$totalQuestions', 0] },
-              then: { $multiply: [{ $divide: ['$totalCorrect', '$totalQuestions'] }, 100] },
-              else: 0
-            }
-          }
-        }
-      },
-      { $sort: { avgScore: -1 } },
-      { $skip: (page - 1) * limit },
-      { $limit: limit }
-    ]);
-
-    // Get batch-level stats
-    const batchStats = await Attempt.aggregate([
-      { $match: matchFilter },
-      tenantLookup({
-        from: 'users',
-        localField: 'user',
-        foreignField: '_id',
-        as: 'student',
-      }),
-      { $unwind: '$student' },
-      {
-        $group: {
-          _id: '$student.batch',
-          avgScore: { $avg: '$score' },
-          totalAttempts: { $sum: 1 },
-          uniqueStudents: { $addToSet: '$user' }
-        }
-      },
-      {
-        $project: {
-          batch: '$_id',
-          avgScore: { $round: ['$avgScore', 1] },
-          totalAttempts: 1,
-          studentCount: { $size: '$uniqueStudents' }
-        }
-      }
-    ]);
-
-    return res.json({
-      performance,
-      batchStats,
-      page
-    });
+    );
   } catch (error) {
     console.error('Error fetching performance:', error);
     return res.status(500).json({ error: 'Failed to fetch performance data' });
@@ -400,140 +314,17 @@ router.get('/student-report/:studentId', authMiddleware, async (req: AuthRequest
     if (!(await mayReadStudents(req, 'results.read'))) {
       return res.status(403).json({ error: 'Access denied' });
     }
-
     const { studentId } = req.params;
-
-    // Get student details
-    // On the platform this answers to a permission about STUDENTS, so another
-    // account's id is not found here.
-    const student = await User.findOne({ _id: studentId, ...(serviceRealm() === 'platform' ? { role: 'student' } : {}) })
-      .select('name email phone classLevel batch profileImage')
-      .lean();
-
+    // A report about a STUDENT: another account's id is not found here.
+    const student = isValidObjectId(studentId)
+      ? await User.findOne({ _id: studentId, role: 'student' })
+          .select('name email phone classLevel batch profileImage')
+          .lean()
+      : null;
     if (!student) {
       return res.status(404).json({ error: 'Student not found' });
     }
-
-    // Get all attempts by this student for exams created by this teacher
-    const teacherExamIds = await Exam.find({ createdBy: req.user._id }).distinct('_id');
-
-    const attempts = await Attempt.find({
-      userId: studentId,
-      examId: { $in: teacherExamIds },
-      status: { $in: ['submitted', 'auto-submitted', 'graded'] }
-    })
-      .populate('examId', 'title subject chapters')
-      .sort({ submittedAt: -1 })
-      .lean();
-
-    // Calculate overall stats
-    const totalAttempts = attempts.length;
-    const scores = attempts.map((a: any) => {
-      return a.maxScore ? Math.round(((a.totalScore || 0) / a.maxScore) * 100) : 0;
-    });
-    const avgScore = totalAttempts > 0 ? scores.reduce((a: number, b: number) => a + b, 0) / totalAttempts : 0;
-    const bestScore = totalAttempts > 0 ? Math.max(...scores) : 0;
-    const totalTimeSpent = attempts.reduce((acc: number, a: any) => {
-      if (a.submittedAt && a.startedAt) {
-        return acc + Math.round((new Date(a.submittedAt).getTime() - new Date(a.startedAt).getTime()) / 1000);
-      }
-      return acc;
-    }, 0);
-    const totalCorrect = attempts.reduce((acc: number, a: any) => {
-      return acc + (a.answers?.filter((ans: any) => ans.isCorrect).length || 0);
-    }, 0);
-    const totalQuestions = attempts.reduce((acc: number, a: any) => acc + (a.answers?.length || 0), 0);
-    const overallAccuracy = totalQuestions > 0 ? (totalCorrect / totalQuestions) * 100 : 0;
-
-    // Format recent attempts
-    const recentAttempts = attempts.slice(0, 10).map((a: any) => {
-      const correct = a.answers?.filter((ans: any) => ans.isCorrect).length || 0;
-      const total = a.answers?.length || 0;
-      const wrong = total - correct;
-      const timeTaken = a.submittedAt && a.startedAt
-        ? Math.round((new Date(a.submittedAt).getTime() - new Date(a.startedAt).getTime()) / 1000)
-        : 0;
-      return {
-        _id: a._id,
-        examTitle: a.examId?.title || 'Unknown',
-        examSubject: a.examId?.subject || 'Unknown',
-        score: a.maxScore ? Math.round(((a.totalScore || 0) / a.maxScore) * 100) : 0,
-        totalQuestions: total,
-        correctAnswers: correct,
-        wrongAnswers: wrong,
-        skipped: 0,
-        timeTaken,
-        submittedAt: a.submittedAt || a.createdAt
-      };
-    });
-
-    // Calculate subject-wise stats
-    const subjectMap = new Map<string, { total: number; sum: number }>();
-    attempts.forEach((a: any) => {
-      const subject = a.examId?.subject || 'Unknown';
-      const score = a.maxScore ? Math.round(((a.totalScore || 0) / a.maxScore) * 100) : 0;
-      const current = subjectMap.get(subject) || { total: 0, sum: 0 };
-      subjectMap.set(subject, {
-        total: current.total + 1,
-        sum: current.sum + score
-      });
-    });
-
-    const subjectWiseStats = Array.from(subjectMap.entries()).map(([subject, data]) => ({
-      subject,
-      avgScore: data.sum / data.total,
-      attempts: data.total
-    }));
-
-    // Calculate chapter-wise accuracy from attempt answers
-    const chapterAccuracyMap = new Map<string, { 
-      subject: string; 
-      correct: number; 
-      total: number 
-    }>();
-
-    for (const attempt of attempts) {
-      const attemptAny = attempt as any;
-      const exam = attemptAny.examId;
-      if (!exam?.chapters) continue;
-
-      // Group questions by chapter if available
-      const answers = attemptAny.answers || [];
-      answers.forEach((ans: any) => {
-        const chapter = ans.chapter || exam.chapters?.[0] || 'General';
-        const subject = exam.subject || 'Unknown';
-        const key = `${subject}-${chapter}`;
-        
-        const current = chapterAccuracyMap.get(key) || { subject, correct: 0, total: 0 };
-        chapterAccuracyMap.set(key, {
-          subject,
-          correct: current.correct + (ans.isCorrect ? 1 : 0),
-          total: current.total + 1
-        });
-      });
-    }
-
-    const chapterWiseAccuracy = Array.from(chapterAccuracyMap.entries()).map(([key, data]) => ({
-      chapter: key.split('-')[1] || key,
-      subject: data.subject,
-      totalQuestions: data.total,
-      correctAnswers: data.correct,
-      accuracy: data.total > 0 ? (data.correct / data.total) * 100 : 0
-    })).sort((a, b) => b.accuracy - a.accuracy);
-
-    return res.json({
-      student,
-      overallStats: {
-        totalAttempts,
-        avgScore,
-        bestScore,
-        totalTimeSpent,
-        overallAccuracy
-      },
-      recentAttempts,
-      chapterWiseAccuracy,
-      subjectWiseStats
-    });
+    return res.json({ student, ...(await studentReport(req.user!._id, studentId)) });
   } catch (error) {
     console.error('Error fetching student report:', error);
     return res.status(500).json({ error: 'Failed to fetch student report' });
