@@ -41,6 +41,8 @@ export const STORAGE_MODULES = [
   'study-resources',
   'homework',
   'doubts',
+  // Files sent in a direct message or a group. Private, one folder per chat.
+  'chat',
   'ai-content',
   'diagrams',
   'images',

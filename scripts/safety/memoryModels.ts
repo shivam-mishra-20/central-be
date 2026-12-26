@@ -43,6 +43,10 @@ function isObjectId(v: unknown): boolean {
   return v instanceof mongoose.Types.ObjectId;
 }
 
+function isPlainObject(v: unknown): boolean {
+  return Object.prototype.toString.call(v) === '[object Object]' && !isObjectId(v);
+}
+
 /** Comparable form: ObjectIds by their hex string, Dates by time. */
 function norm(v: any): any {
   if (isObjectId(v)) return String(v);
@@ -248,7 +252,11 @@ function applyUpdate(doc: Doc, update: Doc, inserting = false): void {
           setPath(
             doc,
             p,
-            (getPath(doc, p) ?? []).filter((x: any) => !matchesValue(x, v)),
+            // `{ field: value }` pulls every entry whose field matches, as in
+            // MongoDB; a plain value pulls the entries equal to it.
+            (getPath(doc, p) ?? []).filter((x: any) =>
+              isPlainObject(x) && isPlainObject(v) ? !matches(x, v) : !matchesValue(x, v),
+            ),
           );
         break;
       default:

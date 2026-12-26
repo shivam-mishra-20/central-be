@@ -61,6 +61,7 @@ const ROUTING_KEYS = [
   'testId',
   'date',
   'doubtId',
+  'conversationId',
   'homeworkId',
   'materialId',
   'leaveId',

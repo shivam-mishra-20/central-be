@@ -10,6 +10,7 @@ import { resolveUserPermissions } from '../core/rbac/resolve';
 import { canAccessDoubt, type DoubtViewerRole } from './doubtService';
 import User from '../models/User';
 import Doubt from '../models/Doubt';
+import ChatMember from '../models/ChatMember';
 import { createAdapter } from '@socket.io/redis-adapter';
 import { isRedisEnabled, redisPublisher, redisSubscriber } from '../config/redis';
 
@@ -283,6 +284,38 @@ class SocketService {
         }
       });
 
+      // Direct messages and groups. The messages themselves go to each member's
+      // own room; this one only carries who is typing, to members.
+      socket.on('join_chat', async (conversationId: string) => {
+        if (typeof conversationId !== 'string' || !mongoose.Types.ObjectId.isValid(conversationId)) return;
+        if (socket.rooms.has(`chat_${conversationId}`)) return;
+        if (roomCount >= this.MAX_ROOMS_PER_SOCKET || !checkRateLimit()) return;
+        try {
+          if (!(await this.mayJoinChat(conversationId, userId, role, orgId))) return;
+        } catch {
+          return;
+        }
+        socket.join(`chat_${conversationId}`);
+        roomCount++;
+      });
+
+      socket.on('leave_chat', (conversationId: string) => {
+        if (typeof conversationId === 'string' && socket.rooms.has(`chat_${conversationId}`)) {
+          socket.leave(`chat_${conversationId}`);
+          roomCount = Math.max(0, roomCount - 1);
+        }
+      });
+
+      socket.on('chat_typing', (data: { conversationId: string; isTyping: boolean }) => {
+        const room = `chat_${data?.conversationId}`;
+        if (typeof data?.isTyping !== 'boolean' || !socket.rooms.has(room) || !checkRateLimit()) return;
+        socket.to(room).emit('chat_typing', {
+          conversationId: data.conversationId,
+          userId,
+          isTyping: data.isTyping,
+        });
+      });
+
       socket.on('disconnect', () => {
         this.connectionCount = Math.max(0, this.connectionCount - 1);
         console.log(`[Socket] User disconnected: ${socket.id} | Total: ${this.connectionCount}`);
@@ -307,6 +340,13 @@ class SocketService {
     return Boolean(doubt) && canAccessDoubt(doubt, { id: userId, role: role as DoubtViewerRole });
   }
 
+  /** A member of this chat, in the socket's own organization. */
+  public async mayJoinChat(conversationId: string, userId: string, role: string, orgId: string | null): Promise<boolean> {
+    if (role !== 'student' && role !== 'teacher' && role !== 'admin') return false;
+    const ask = async () => Boolean(await ChatMember.exists({ conversation: conversationId, user: userId }));
+    return orgId ? runWithTenant({ orgId, userId, source: 'session' }, ask) : ask();
+  }
+
   public getIO(): Server {
     if (!this.io) {
       throw new Error('Socket.IO not initialized!');
@@ -317,6 +357,18 @@ class SocketService {
   public emitToUser(userId: string, event: string, data: any): void {
     if (!this.io) return;
     this.io.to(`user:${userId}`).emit(event, data);
+  }
+
+  /** One event to several people, on every device they have open. */
+  public emitToUsers(userIds: string[], event: string, data: unknown): void {
+    if (!this.io || !userIds.length) return;
+    this.io.to(userIds.map((id) => `user:${id}`)).emit(event, data);
+  }
+
+  /** People no longer in a chat stop hearing who is typing in it. */
+  public leaveChat(userIds: string[], conversationId: string): void {
+    if (!this.io || !userIds.length) return;
+    this.io.in(userIds.map((id) => `user:${id}`)).socketsLeave(`chat_${conversationId}`);
   }
 
   /**

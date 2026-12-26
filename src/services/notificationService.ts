@@ -381,6 +381,54 @@ export async function sendStaffNotifications(
 }
 
 /**
+ * A message in a direct chat or a group.
+ *
+ * One notice per chat, not one per message: a class group can carry fifty
+ * messages an evening, and each would bury everything else in the inbox. The
+ * unread notice for the same chat is replaced, and the phone still hears each.
+ */
+export async function sendChatNotification(
+  userIds: string[],
+  notice: { title: string; body: string; conversationId: string },
+): Promise<void> {
+  try {
+    const ids = [...new Set(userIds.map(String))].filter(isValidObjectId);
+    if (ids.length === 0) return;
+    const people = await User.find({ _id: { $in: ids }, ...INSTITUTE_ACCOUNT_CLAUSE }).select('_id role').lean();
+    if (people.length === 0) return;
+
+    await Notification.deleteMany({
+      userId: { $in: people.map((p: any) => p._id) },
+      read: false,
+      'data.conversationId': notice.conversationId,
+    });
+    const created = await Notification.insertMany(
+      people.map((p: any) => {
+        const role = p.role === 'student' ? 'student' : 'teacher';
+        return {
+          userId: p._id,
+          type: 'general' as const,
+          title: notice.title,
+          message: notice.body,
+          data: {
+            type: 'chat_message',
+            conversationId: notice.conversationId,
+            role,
+            screen: `/(${role})/doubts`,
+          },
+          priority: 'medium' as const,
+          read: false,
+        };
+      }),
+    );
+    (created || []).forEach((doc: any) => emitRealtimeNotification(doc.userId, doc));
+    await pushNotifications((created || []) as any[]);
+  } catch (error) {
+    console.error('[sendChatNotification] Error:', error);
+  }
+}
+
+/**
  * Broadcast notification to a list of user IDs
  */
 export async function broadcastNotification(userIds: string[], payload: {

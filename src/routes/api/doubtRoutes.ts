@@ -45,6 +45,7 @@ import {
   attachmentsForMessage,
   filesToDelete,
 } from '../../services/doubtAttachments';
+import { ChatRefused, previewOf, reactionOf } from '../../services/chat/chatService';
 
 interface AuthRequest extends Request {
   user?: IUser & { _id: any };
@@ -161,6 +162,20 @@ async function loadAccessibleDoubt(
   }
 
   return doubt;
+}
+
+/** The message a reply quotes: one of this thread's own, in the words it has now. */
+async function quotedFrom(doubt: IDoubt, messageId: unknown) {
+  if (typeof messageId !== 'string') return undefined;
+  const quoted = doubt.messages.find((m) => String(m._id) === messageId);
+  if (!quoted) return undefined;
+  const User = require('../../models/User').default;
+  const sender = await User.findById(quoted.sender).select('name').lean();
+  return {
+    messageId: new mongoose.Types.ObjectId(messageId),
+    senderName: sender?.name ?? 'Unknown',
+    text: previewOf({ text: quoted.message, attachments: (quoted.attachments ?? []) as never }),
+  };
 }
 
 // GET - Fetch available teachers for student to ask doubts
@@ -652,6 +667,7 @@ router.post('/:id/messages', authMiddleware, messageLimiter, async (req: AuthReq
     const doubt = await loadAccessibleDoubt(req, res, req.params.id);
     if (!doubt) return;
     const files = await attachmentsForMessage(attachments, String(doubt._id), String(userId));
+    const replyTo = await quotedFrom(doubt, req.body.replyTo);
 
     // Add new message to the thread
     const sentAt = new Date();
@@ -660,6 +676,7 @@ router.post('/:id/messages', authMiddleware, messageLimiter, async (req: AuthReq
       senderRole: req.user?.role as 'student' | 'teacher' | 'admin',
       message,
       attachments: files,
+      ...(replyTo ? { replyTo } : {}),
       createdAt: sentAt
     };
 
@@ -916,6 +933,45 @@ router.put('/:id/read', authMiddleware, async (req: AuthRequest, res: Response) 
   }
 });
 
+// PUT - React to a message, or take the reaction back (emoji: null)
+router.put('/:id/messages/:messageId/reaction', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const emoji = reactionOf(req.body?.emoji);
+    const doubt = await loadAccessibleDoubt(req, res, req.params.id);
+    if (!doubt) return;
+
+    const message = doubt.messages.find((m) => String(m._id) === req.params.messageId);
+    if (!message) return res.status(404).json({ error: 'Message not found' });
+
+    const userId = String(req.user?._id || req.user?.id);
+    const others = (message.reactions ?? []).filter((r) => String(r.user) !== userId);
+    message.reactions = emoji
+      ? [...others, { user: new mongoose.Types.ObjectId(userId), emoji }]
+      : others;
+    await doubt.save();
+
+    const payload = {
+      doubtId: String(doubt._id),
+      messageId: req.params.messageId,
+      reactions: message.reactions.map((r) => ({ userId: String(r.user), emoji: r.emoji })),
+    };
+    // Its own event: `doubt_updated` carries a whole doubt, which older apps
+    // would put in their list as a message had arrived.
+    SocketService.emitToUsers(
+      [String(doubt.student), ...(doubt.teacher ? [String(doubt.teacher)] : [])],
+      'doubt_reaction',
+      payload,
+    );
+    return res.json(payload);
+  } catch (error) {
+    if (error instanceof ChatRefused) {
+      return res.status(error.status).json({ error: error.message, code: error.code });
+    }
+    console.error('Error reacting to message:', error);
+    return res.status(500).json({ error: 'Failed to save the reaction' });
+  }
+});
+
 // DELETE - Permanently delete a doubt chat (teacher/admin)
 router.delete('/:id/permanent', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
@@ -989,6 +1045,10 @@ router.delete('/:doubtId/messages/:messageId', authMiddleware, async (req: AuthR
 
     // Remove the message
     doubt.messages.splice(messageIndex, 1);
+    // A quote would keep the words of the message that is gone.
+    for (const m of doubt.messages) {
+      if (String(m.replyTo?.messageId ?? '') === messageId) m.replyTo!.text = 'This message was deleted';
+    }
     await doubt.save();
     const storagePaths = filesToDelete([message], doubt.messages, String(doubt._id));
 

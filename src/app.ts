@@ -43,6 +43,7 @@ import leaderboardRoutes from './routes/api/leaderboardRoutes';
 import bookmarkRoutes from './routes/api/bookmarkRoutes';
 import passwordResetRoutes from './routes/api/passwordResetRoutes';
 import sessionRoutes from './routes/api/sessionRoutes';
+import chatRoutes from './routes/api/chatRoutes';
 import doubtRoutes from './routes/api/doubtRoutes';
 import lectureRoutes from './routes/api/lectureRoutes';
 import teacherRoutes from './routes/api/teacherRoutes';
@@ -380,6 +381,8 @@ const MODULE_GATED_ROUTES: [string, string][] = [
   ['/api/homework', 'homework'],
   ['/api/doubts', 'doubts'],
   ['/api/doubt-tutor', 'doubts'],
+  // Direct messages and groups are the rest of the same Messages screen.
+  ['/api/chat', 'doubts'],
   ['/api/explanations', 'questionBank'],
   ['/api/insights', 'results'],
   // Admissions and the lead desk it shares with AGTS: status, notes and
@@ -476,6 +479,7 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/holidays', holidayRoutes);
 // Teacher dashboard routes
 app.use('/api/doubts', doubtRoutes);
+app.use('/api/chat', chatRoutes); // Direct messages and groups
 app.use('/api/lectures', lectureRoutes);
 app.use('/api/teacher', teacherRoutes);
 app.use('/api/subjects', subjectRoutes);

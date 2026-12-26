@@ -1,0 +1,283 @@
+/**
+ * Direct messages and groups, over the real routes: who may start one, who may
+ * read and write in it, what each person sees, and that nobody outside gets in.
+ *
+ *   npm run safety:chat
+ *
+ * No database, no network, no Firebase (scheduleRouteHarness, fakeBucket).
+ */
+/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-require-imports */
+import { bootRoutes, check, finish, section, seedUser, sent, realNotifications } from './scheduleRouteHarness';
+import { bucketLog } from './fakeBucket';
+import { rowsIn, seed } from './memoryModels';
+
+const SocketService = require('../../src/services/SocketService').default;
+const emitted: { to: string[]; event: string; data: any }[] = [];
+const left: { users: string[]; chat: string }[] = [];
+SocketService.emitToUsers = (to: string[], event: string, data: any) => emitted.push({ to, event, data });
+SocketService.leaveChat = (users: string[], chat: string) => left.push({ users, chat });
+
+const A_PDF = { field: 'file', name: 'Notes week 3.pdf', content: Buffer.from('%PDF-1.4 test'), type: 'application/pdf' };
+
+async function main() {
+  const h = await bootRoutes({
+    '/api/chat': require('../../src/routes/api/chatRoutes').default,
+    '/api/doubts': require('../../src/routes/api/doubtRoutes').default,
+  });
+
+  const neha = seedUser({ name: 'Neha Verma', role: 'teacher' });
+  const vikram = seedUser({ name: 'Vikram Rao', role: 'teacher' });
+  const admin = seedUser({ name: 'Office Admin', role: 'admin' });
+  const aarav = seedUser({ name: 'Aarav Singh', role: 'student', classLevel: '11', batch: 'A', phone: '9000000001' });
+  const riya = seedUser({ name: 'Riya Sharma', role: 'student', classLevel: 'Class 11', batch: 'B' });
+  const kabir = seedUser({ name: 'Kabir Khan', role: 'student', classLevel: '12', batch: 'A' });
+  const waiting = seedUser({ name: 'Not Approved', role: 'student', status: 'pending', classLevel: '11' });
+  const learner = seedUser({ name: 'Public Learner', role: 'student', accountType: 'PUBLIC_LEARNER' });
+  const parent = seedUser({ name: 'A Parent', role: 'parent' });
+  const id = (u: { _id: unknown }) => String(u._id);
+  const base = '/api/chat';
+
+  section('Finding people');
+  const all = await h.call('GET', `${base}/people`, aarav);
+  const names = all.body.people.map((p: any) => p.name);
+  check('a student sees teachers and classmates', names.includes('Neha Verma') && names.includes('Riya Sharma'), names.join());
+  check('never themselves', !names.includes('Aarav Singh'));
+  check('nobody who is not approved, no learner, no parent',
+    !names.some((n: string) => ['Not Approved', 'Public Learner', 'A Parent'].includes(n)), names.join());
+  check('no email or phone is sent', !/@test\.local|9000000001/.test(JSON.stringify(all.body)));
+  const eleven = await h.call('GET', `${base}/people?classLevel=11&role=student`, neha);
+  check('a class is found however it was written', eleven.body.people.length === 2, JSON.stringify(eleven.body.people));
+  const search = await h.call('GET', `${base}/people?q=riya`, neha);
+  check('search by name', search.body.people.length === 1 && search.body.people[0].name === 'Riya Sharma');
+  check('a search full of symbols is only text', (await h.call('GET', `${base}/people?q=${encodeURIComponent('.*(')}`, neha)).body.total === 0);
+  check('the classes to choose from', JSON.stringify((await h.call('GET', `${base}/classes`, neha)).body.classes) === '["11","12"]');
+  check('a parent is refused', (await h.call('GET', `${base}/people`, parent)).status === 403);
+  check('a learner is refused', (await h.call('GET', `${base}/people`, learner)).status === 403);
+  check('nobody signed out', (await h.call('GET', `${base}/people`, null)).status === 401);
+
+  section('One to one');
+  check('student to teacher is their doubt thread',
+    (await h.call('POST', `${base}/direct`, aarav, { userId: id(neha) })).body.thread === 'doubt');
+  check('teacher to student too',
+    (await h.call('POST', `${base}/direct`, neha, { userId: id(aarav) })).body.thread === 'doubt');
+  const direct = await h.call('POST', `${base}/direct`, aarav, { userId: id(riya) });
+  const dm = direct.body.conversationId;
+  check('student to student opens a chat', direct.body.thread === 'chat' && Boolean(dm));
+  check('the other person opens the same one',
+    (await h.call('POST', `${base}/direct`, riya, { userId: id(aarav) })).body.conversationId === dm);
+  check('teacher to teacher opens a chat',
+    (await h.call('POST', `${base}/direct`, neha, { userId: id(vikram) })).body.thread === 'chat');
+  check('nobody can write to someone not approved',
+    (await h.call('POST', `${base}/direct`, aarav, { userId: id(waiting) })).status === 404);
+  check('nor to a learner', (await h.call('POST', `${base}/direct`, aarav, { userId: id(learner) })).status === 404);
+  check('nor to themselves', (await h.call('POST', `${base}/direct`, aarav, { userId: id(aarav) })).status === 404);
+  check('a chat opened and never used is in nobody’s list',
+    (await h.call('GET', `${base}/conversations`, riya)).body.conversations.length === 0);
+
+  section('Sending');
+  emitted.length = 0; sent.length = 0;
+  const first = await h.call('POST', `${base}/conversations/${dm}/messages`, aarav, { text: ' Did you finish Q5? ', clientId: 'c1' });
+  check('sent, and trimmed', first.status === 201 && first.body.message.text === 'Did you finish Q5?', JSON.stringify(first.body));
+  check('both people hear it live',
+    emitted.some((e) => e.event === 'chat_message' && e.to.includes(id(riya)) && e.to.includes(id(aarav)) && e.to.length === 2));
+  check('only the other one is notified',
+    JSON.stringify(sent.filter((s) => s.fn === 'sendChatNotification').map((s) => s.args[0])) === JSON.stringify([[id(riya)]]));
+  const again = await h.call('POST', `${base}/conversations/${dm}/messages`, aarav, { text: 'Did you finish Q5?', clientId: 'c1' });
+  check('a retry is not a second message', again.status === 200 && again.body.message.id === first.body.message.id && rowsIn('ChatMessage').length === 1);
+  check('nothing to send is refused', (await h.call('POST', `${base}/conversations/${dm}/messages`, aarav, { text: '   ' })).status === 400);
+  check('too long is refused', (await h.call('POST', `${base}/conversations/${dm}/messages`, aarav, { text: 'x'.repeat(4001) })).status === 400);
+  const riyaList = (await h.call('GET', `${base}/conversations`, riya)).body.conversations;
+  check('it shows for the other person, unread',
+    riyaList.length === 1 && riyaList[0].name === 'Aarav Singh' && riyaList[0].unread === 1 && riyaList[0].lastMessage.text === 'Did you finish Q5?',
+    JSON.stringify(riyaList));
+  check('and as read for the sender', (await h.call('GET', `${base}/conversations`, aarav)).body.conversations[0].unread === 0);
+
+  section('Reading');
+  check('ticks: not read yet', (await h.call('GET', `${base}/conversations/${dm}`, aarav)).body.readAt === null);
+  emitted.length = 0;
+  await h.call('PUT', `${base}/conversations/${dm}/read`, riya);
+  check('ticks: read, once the other opened it', Boolean((await h.call('GET', `${base}/conversations/${dm}`, aarav)).body.readAt));
+  check('the sender hears it live', emitted.some((e) => e.event === 'chat_read' && e.to[0] === id(aarav) && e.data.readAt));
+  check('no longer unread', (await h.call('GET', `${base}/conversations`, riya)).body.conversations[0].unread === 0);
+
+  section('Nobody outside gets in');
+  const m1 = first.body.message.id;
+  for (const [who, user] of [['a classmate', kabir], ['a teacher', neha], ['the admin', admin]] as const) {
+    const tries = await Promise.all([
+      h.call('GET', `${base}/conversations/${dm}`, user),
+      h.call('GET', `${base}/conversations/${dm}/messages`, user),
+      h.call('POST', `${base}/conversations/${dm}/messages`, user, { text: 'hello' }),
+      h.call('PUT', `${base}/conversations/${dm}/read`, user),
+      h.call('PUT', `${base}/conversations/${dm}/pin`, user, { messageId: m1 }),
+      h.call('PUT', `${base}/conversations/${dm}/messages/${m1}/reaction`, user, { emoji: '👍' }),
+      h.call('DELETE', `${base}/conversations/${dm}/messages/${m1}`, user),
+      h.upload(`${base}/conversations/${dm}/files`, user, A_PDF),
+    ]);
+    check(`${who} who is not in it is refused everywhere`, tries.every((t) => t.status === 404), tries.map((t) => t.status).join());
+  }
+  check('an id that is not an id', (await h.call('GET', `${base}/conversations/nonsense`, aarav)).status === 404);
+  check('the socket asks the same question',
+    (await SocketService.mayJoinChat(dm, id(riya), 'student', null)) === true &&
+      (await SocketService.mayJoinChat(dm, id(kabir), 'student', null)) === false &&
+      (await SocketService.mayJoinChat(dm, id(riya), 'parent', null)) === false);
+
+  section('Groups');
+  check('a student cannot make one',
+    (await h.call('POST', `${base}/groups`, aarav, { name: 'Mine', memberIds: [id(riya)] })).status === 403);
+  check('a group needs a name', (await h.call('POST', `${base}/groups`, neha, { name: ' ', memberIds: [id(riya)] })).status === 400);
+  check('and people', (await h.call('POST', `${base}/groups`, neha, { name: 'Empty', memberIds: [id(learner), 'x'] })).status === 400);
+  sent.length = 0;
+  const made = await h.call('POST', `${base}/groups`, neha, {
+    name: 'Class 11 – Physics', memberIds: [id(aarav), id(riya), id(vikram), id(learner), id(waiting)],
+  });
+  const g = made.body.conversation?.id;
+  check('a teacher makes one', made.status === 201 && made.body.conversation.memberCount === 4, JSON.stringify(made.body));
+  check('learners and unapproved accounts are left out', made.body.members.length === 4);
+  check('everyone added is told, not the teacher',
+    ((sent.find((s) => s.fn === 'sendChatNotification')?.args[0] as string[]) ?? []).sort().join() === [id(aarav), id(riya), id(vikram)].sort().join());
+  check('the group is in every member’s list at once',
+    (await h.call('GET', `${base}/conversations`, riya)).body.conversations.some((c: any) => c.id === g));
+  check('and in no one else’s', !(await h.call('GET', `${base}/conversations`, kabir)).body.conversations.length);
+
+  const manage = await Promise.all([
+    h.call('PATCH', `${base}/conversations/${g}`, aarav, { name: 'Hacked' }),
+    h.call('POST', `${base}/conversations/${g}/members`, aarav, { userIds: [id(kabir)] }),
+    h.call('DELETE', `${base}/conversations/${g}/members/${id(riya)}`, aarav),
+    h.call('PUT', `${base}/conversations/${g}/members/${id(aarav)}`, aarav, { isAdmin: true }),
+    h.call('DELETE', `${base}/conversations/${g}`, aarav),
+    h.call('PATCH', `${base}/conversations/${g}`, vikram, { name: 'Vikram’s' }),
+  ]);
+  check('a student, or a teacher who is not its admin, cannot run it', manage.every((r) => r.status === 403), manage.map((r) => r.status).join());
+  check('its admin renames it',
+    (await h.call('PATCH', `${base}/conversations/${g}`, neha, { name: 'Physics 11' })).body.conversation.name === 'Physics 11');
+  check('and adds someone',
+    (await h.call('POST', `${base}/conversations/${g}/members`, neha, { userIds: [id(kabir), id(aarav)] })).body.conversation.memberCount === 5);
+  check('a student cannot be made its admin',
+    (await h.call('PUT', `${base}/conversations/${g}/members/${id(kabir)}`, neha, { isAdmin: true })).status === 400);
+  check('the last admin cannot leave it with nobody in charge',
+    (await h.call('DELETE', `${base}/conversations/${g}/members/${id(neha)}`, neha)).body.code === 'LAST_GROUP_ADMIN');
+  check('another teacher can be made admin',
+    (await h.call('PUT', `${base}/conversations/${g}/members/${id(vikram)}`, neha, { isAdmin: true })).status === 200);
+  left.length = 0;
+  check('someone removed',
+    (await h.call('DELETE', `${base}/conversations/${g}/members/${id(kabir)}`, vikram)).body.conversation.memberCount === 4);
+  check('stops hearing it, and can no longer read it',
+    left.some((l) => l.users[0] === id(kabir) && l.chat === g) && (await h.call('GET', `${base}/conversations/${g}/messages`, kabir)).status === 404);
+  check('a student cannot leave a class group', (await h.call('DELETE', `${base}/conversations/${g}/members/${id(aarav)}`, aarav)).status === 403);
+
+  section('In a group');
+  const ask = (await h.call('POST', `${base}/conversations/${g}/messages`, aarav, { text: 'Why is entropy never negative?' })).body.message;
+  const reply = (await h.call('POST', `${base}/conversations/${g}/messages`, neha, { text: 'Good question', replyTo: ask.id })).body.message;
+  check('a reply quotes what it answers', reply.replyTo?.senderName === 'Aarav Singh' && reply.replyTo.text === 'Why is entropy never negative?');
+  check('a message of another chat cannot be quoted',
+    (await h.call('POST', `${base}/conversations/${g}/messages`, neha, { text: 'x', replyTo: m1 })).body.message.replyTo === null);
+  await h.call('PUT', `${base}/conversations/${g}/messages/${ask.id}/reaction`, neha, { emoji: '🔥' });
+  await h.call('PUT', `${base}/conversations/${g}/messages/${ask.id}/reaction`, riya, { emoji: '👍' });
+  const changed = await h.call('PUT', `${base}/conversations/${g}/messages/${ask.id}/reaction`, neha, { emoji: '👍' });
+  check('one reaction each, changed not added', changed.body.reactions.length === 2 && changed.body.reactions.every((r: any) => r.emoji === '👍'), JSON.stringify(changed.body));
+  check('and taken back', (await h.call('PUT', `${base}/conversations/${g}/messages/${ask.id}/reaction`, neha, { emoji: null })).body.reactions.length === 1);
+  check('only the reactions on offer', (await h.call('PUT', `${base}/conversations/${g}/messages/${ask.id}/reaction`, neha, { emoji: '<b>' })).status === 400);
+  check('a student cannot pin in a group', (await h.call('PUT', `${base}/conversations/${g}/pin`, aarav, { messageId: ask.id })).status === 403);
+  check('a teacher can', (await h.call('PUT', `${base}/conversations/${g}/pin`, vikram, { messageId: ask.id })).body.pinned?.text === ask.text);
+  check('everyone sees it pinned', (await h.call('GET', `${base}/conversations/${g}`, riya)).body.conversation.pinned?.messageId === ask.id);
+
+  await h.call('PUT', `${base}/conversations/${g}/mute`, riya, { muted: true });
+  sent.length = 0;
+  await h.call('POST', `${base}/conversations/${g}/messages`, neha, { text: 'Test on Monday' });
+  check('someone who muted it is not notified', !(sent[0].args[0] as string[]).includes(id(riya)) && (sent[0].args[0] as string[]).includes(id(aarav)));
+
+  await h.call('PATCH', `${base}/conversations/${g}`, neha, { onlyTeachersPost: true });
+  check('teachers only: a student is refused', (await h.call('POST', `${base}/conversations/${g}/messages`, aarav, { text: 'hi' })).body.code === 'ONLY_TEACHERS_POST');
+  check('files too', (await h.upload(`${base}/conversations/${g}/files`, aarav, A_PDF)).body.code === 'ONLY_TEACHERS_POST');
+  check('a teacher still can', (await h.call('POST', `${base}/conversations/${g}/messages`, vikram, { text: 'hi' })).status === 201);
+  await h.call('PATCH', `${base}/conversations/${g}`, neha, { onlyTeachersPost: false });
+
+  section('Deleting');
+  check('not someone else’s', (await h.call('DELETE', `${base}/conversations/${g}/messages/${reply.id}`, aarav)).status === 403);
+  check('a group admin can', (await h.call('DELETE', `${base}/conversations/${g}/messages/${ask.id}`, neha)).status === 200);
+  const after = (await h.call('GET', `${base}/conversations/${g}/messages`, riya)).body.messages;
+  const gone = after.find((m: any) => m.id === ask.id);
+  check('its words are gone, its place is kept', gone?.deleted === true && gone.text === '' && gone.reactions.length === 0);
+  check('from the quote of it, and from the pinned bar',
+    !JSON.stringify(after).includes('entropy') && (await h.call('GET', `${base}/conversations/${g}`, riya)).body.conversation.pinned === null);
+  check('and from the database', !JSON.stringify(rowsIn('ChatMessage')).includes('entropy'));
+
+  section('Older messages');
+  for (let i = 0; i < 45; i++) {
+    seed('ChatMessage', [{
+      conversation: rowsIn('ChatConversation').find((c) => String(c._id) === dm)!._id, kind: 'text', sender: riya._id,
+      senderName: 'Riya Sharma', senderRole: 'student', text: `old ${i}`, attachments: [], reactions: [], deletedAt: null,
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, Math.floor(i / 2))),
+    }]);
+  }
+  const seen = new Set<string>(); let before = ''; let pages = 0; let more = true;
+  while (more && pages < 10) {
+    const page = (await h.call('GET', `${base}/conversations/${dm}/messages?limit=10${before ? `&before=${before}` : ''}`, aarav)).body;
+    for (const m of page.messages) seen.add(m.id);
+    before = page.messages[page.messages.length - 1].id; more = page.hasMore; pages++;
+  }
+  check('every message once, page by page, even at the same instant', seen.size === 46 && pages === 5, `${seen.size} in ${pages}`);
+  check('a cursor from another chat is refused', (await h.call('GET', `${base}/conversations/${dm}/messages?before=${reply.id}`, aarav)).status === 400);
+
+  section('Files');
+  seed('FileMetadata', [{ module: 'homework', entityId: 'x', storagePath: 'legacy/homework/x/secret.pdf', fileName: 'secret.pdf', fileType: 'application/pdf', fileSize: 5, uploadedBy: riya._id }]);
+  const secret = rowsIn('FileMetadata')[0];
+  const theirs = seed('FileMetadata', [{ module: 'chat', entityId: dm, storagePath: `legacy/chat/${dm}/r.pdf`, fileName: 'r.pdf', fileType: 'application/pdf', fileSize: 5, uploadedBy: riya._id }])[0];
+  const mine = seed('FileMetadata', [{ module: 'chat', entityId: dm, storagePath: `legacy/chat/${dm}/n.pdf`, fileName: 'Notes.pdf', fileType: 'application/pdf', fileSize: 5, uploadedBy: aarav._id }])[0];
+  const up = await h.upload(`${base}/conversations/${dm}/files`, aarav, A_PDF);
+  const upRow = rowsIn('FileMetadata').find((f) => String(f._id) === up.body.file?.fileId);
+  check('a member uploads one, into this chat’s own folder',
+    up.status === 201 && upRow?.entityId === dm && String(upRow?.uploadedBy) === id(aarav) && upRow?.storagePath.includes(`/chat/${dm}/`), JSON.stringify(up.body));
+  check('and can send it', (await h.call('POST', `${base}/conversations/${dm}/messages`, aarav, { text: 'notes', attachments: [{ fileId: up.body.file?.fileId }] })).status === 201);
+  check('a program is not a file you can send',
+    (await h.upload(`${base}/conversations/${dm}/files`, aarav, { ...A_PDF, name: 'a.exe', type: 'application/x-msdownload' })).status === 422);
+  const attach = (chat: string, file: any) => h.call('POST', `${base}/conversations/${chat}/messages`, aarav, { attachments: [{ fileId: String(file._id), storagePath: 'legacy/homework/x/secret.pdf' }] });
+  check('a file that is not a chat upload cannot be sent', (await attach(dm, secret)).status === 400);
+  check('nor somebody else’s upload', (await attach(dm, theirs)).status === 400);
+  check('nor one from another chat', (await attach(g, mine)).status === 400);
+  const file = await attach(dm, mine);
+  check('your own can, with no words', file.status === 201 && file.body.message.attachments[0].url.includes(`legacy/chat/${dm}/n.pdf`), JSON.stringify(file.body));
+  check('the list says what it was', (await h.call('GET', `${base}/conversations`, riya)).body.conversations.find((c: any) => c.id === dm).lastMessage.text === 'Notes.pdf');
+  bucketLog.clear();
+  await h.call('DELETE', `${base}/conversations/${dm}/messages/${file.body.message.id}`, aarav);
+  await new Promise((r) => setTimeout(r, 20));
+  check('deleting the message deletes the file', bucketLog.deleted.join() === `legacy/chat/${dm}/n.pdf`);
+
+  section('Deleting a group');
+  check('takes its messages and members with it',
+    (await h.call('DELETE', `${base}/conversations/${g}`, neha)).status === 200 &&
+      !rowsIn('ChatMessage').some((m) => String(m.conversation) === g) && !rowsIn('ChatMember').some((m) => String(m.conversation) === g));
+  check('and leaves other chats alone', rowsIn('ChatMember').some((m) => String(m.conversation) === dm));
+
+  section('The doubt thread');
+  const opened = await h.call('POST', '/api/doubts', aarav, { teacherId: id(neha), message: 'Sir, Q3 please' });
+  const doubtId = String(opened.body._id);
+  const q = rowsIn('Doubt')[0].messages[0];
+  await h.call('POST', `/api/doubts/${doubtId}/messages`, neha, { message: 'See page 40', replyTo: String(q._id) });
+  const answer = rowsIn('Doubt')[0].messages[1];
+  check('a reply can quote', answer.replyTo?.senderName === 'Aarav Singh' && answer.replyTo.text === 'Sir, Q3 please', JSON.stringify(answer));
+  check('a message without one is stored as before', !('replyTo' in q) || q.replyTo === undefined);
+  emitted.length = 0;
+  const react = await h.call('PUT', `/api/doubts/${doubtId}/messages/${String(answer._id)}/reaction`, aarav, { emoji: '🙏' });
+  check('and be reacted to', react.body.reactions?.length === 1 && emitted[0]?.event === 'doubt_reaction');
+  check('not by anyone outside it', (await h.call('PUT', `/api/doubts/${doubtId}/messages/${String(answer._id)}/reaction`, riya, { emoji: '🙏' })).status === 403);
+  await h.call('DELETE', `/api/doubts/${doubtId}/messages/${String(q._id)}`, aarav);
+  check('a deleted message leaves its quotes too', !JSON.stringify(rowsIn('Doubt')[0].messages).includes('Q3 please'));
+
+  section('Notices');
+  const notice = (body: string, conversationId = dm) =>
+    realNotifications.sendChatNotification([id(riya), id(learner)], { title: 'Aarav Singh', body, conversationId }).catch(() => undefined);
+  await notice('one'); await notice('two'); await notice('elsewhere', g);
+  const inbox = rowsIn('Notification').filter((n) => String(n.userId) === id(riya));
+  check('one unread notice per chat, with the latest words',
+    inbox.length === 2 && inbox.some((n) => n.message === 'two') && !inbox.some((n) => n.message === 'one'), JSON.stringify(inbox.map((n) => n.message)));
+  check('a learner gets none', !rowsIn('Notification').some((n) => String(n.userId) === id(learner)));
+  await h.call('PUT', `${base}/conversations/${dm}/read`, riya);
+  check('opening the chat marks its notice read, and only its',
+    rowsIn('Notification').filter((n) => n.read).length === 1 && rowsIn('Notification').find((n) => n.read)?.data.conversationId === dm);
+
+  await h.close();
+  finish();
+}
+
+main().catch((error) => { console.error(error); process.exit(1); });

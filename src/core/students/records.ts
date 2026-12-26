@@ -14,6 +14,8 @@ import Attempt from '../../models/Attempt';
 import Attendance from '../../models/Attendance';
 import AttendanceRule from '../../models/AttendanceRule';
 import Bookmark from '../../models/Bookmark';
+import ChatMember from '../../models/ChatMember';
+import ChatMessage from '../../models/ChatMessage';
 import CourseProgress from '../../models/CourseProgress';
 import Doubt from '../../models/Doubt';
 import GuardianLink from '../../models/GuardianLink';
@@ -44,6 +46,7 @@ export const STUDENT_RECORDS: (StudentReference & { key: string; where?: Record<
   { key: 'progress', model: StudentProgress, path: 'student' },
   { key: 'courses', model: CourseProgress, path: 'studentId' },
   { key: 'doubts', model: Doubt, path: 'student' },
+  { key: 'chats', model: ChatMessage, path: 'sender' },
   { key: 'comments', model: MaterialComment, path: 'author' },
   // A parent who is still waiting counts too: their request has to be answered.
   { key: 'parents', model: GuardianLink, path: 'studentId', where: { status: { $ne: 'revoked' } } },
@@ -56,6 +59,7 @@ export const STUDENT_BELONGINGS: StudentReference[] = [
   { model: Notification, path: 'userId' },
   { model: Bookmark, path: 'studentId' },
   { model: AttendanceRule, path: 'userId' },
+  { model: ChatMember, path: 'user' },
 ];
 
 /** Left as they are, with the reason. */
@@ -78,6 +82,9 @@ export const STUDENT_LEFT_BEHIND: Record<string, string> = {
   'ReviewAuditLog.studentId': 'exists only with an attempt, which keeps the student',
   'DoubtTutorDraft.studentId': 'exists only with a doubt, which keeps the student',
   'Doubt.messages.sender': 'exists only with a doubt, which keeps the student',
+  'ChatMessage.reactions.user': 'on someone else’s message, which stays',
+  'ChatConversation.lastMessage.sender': 'exists only with a message, which keeps the student',
+  'Doubt.messages.reactions.user': 'exists only with a doubt, which keeps the student',
   'AttendancePunch.teacherId': 'only teachers’ punches are stored',
   'AttendancePunch.machineUserId': 'only teachers’ punches are stored',
   'AttendanceCorrection.teacherId': 'only teachers’ punches are corrected',

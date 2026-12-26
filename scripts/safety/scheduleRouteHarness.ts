@@ -214,7 +214,7 @@ export interface Harness {
   upload(
     path: string,
     user: TestUser | null,
-    file: { field: string; name: string; content: Buffer } | null,
+    file: { field: string; name: string; content: Buffer; type?: string } | null,
     fields?: Record<string, string>,
   ): Promise<Reply>;
   close(): Promise<void>;
@@ -273,7 +273,7 @@ export async function bootRoutes(
       if (file)
         form.append(
           file.field,
-          new Blob([new Uint8Array(file.content)]),
+          new Blob([new Uint8Array(file.content)], file.type ? { type: file.type } : undefined),
           file.name,
         );
       return replyOf(

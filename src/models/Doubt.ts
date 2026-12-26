@@ -24,6 +24,9 @@ export interface IMessage {
    * same hints as plain text for clients that do not know this field.
    */
   aiAssisted?: { draftId: string; hints: string[]; approvedBy: mongoose.Types.ObjectId };
+  /** The message this one answers, as it read at the time. */
+  replyTo?: { messageId: mongoose.Types.ObjectId; senderName: string; text: string };
+  reactions?: { user: mongoose.Types.ObjectId; emoji: string }[];
   createdAt: Date;
 }
 
@@ -79,6 +82,25 @@ const messageSchema = new Schema<IMessage>({
     },
     required: false,
     _id: false,
+  },
+  // Both optional, and absent on every message written before the chat screen:
+  // a client that does not know them shows the message as it always did.
+  replyTo: {
+    type: {
+      messageId: { type: Schema.Types.ObjectId },
+      senderName: { type: String },
+      text: { type: String },
+    },
+    required: false,
+    _id: false,
+  },
+  reactions: {
+    type: [{
+      user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+      emoji: { type: String, required: true },
+      _id: false,
+    }],
+    default: undefined,
   },
   createdAt: { type: Date, default: Date.now }
 }, { _id: true });
