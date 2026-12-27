@@ -238,13 +238,15 @@ export function istWeek(now: Date = new Date()): { from: Date; to: Date } {
 export const HOUR_MS = 60 * 60 * 1000;
 export const REMINDER_24H_MS = 24 * HOUR_MS;
 export const REMINDER_3H_MS = 3 * HOUR_MS;
+export const REMINDER_1H_MS = HOUR_MS;
 
-export type ReminderKey = 'before24h' | 'before3h' | 'overdue';
+export type ReminderKey = 'before24h' | 'before3h' | 'before1h' | 'overdue';
 export type ReminderState = ITestChecking['reminders'];
 
 const REMINDER_FIELD: Record<ReminderKey, keyof ReminderState> = {
   before24h: 'before24hAt',
   before3h: 'before3hAt',
+  before1h: 'before1hAt',
   overdue: 'overdueAt',
 };
 
@@ -266,6 +268,7 @@ export function freshReminders(
   return {
     before24hAt: left <= REMINDER_24H_MS ? now : null,
     before3hAt: left <= REMINDER_3H_MS ? now : null,
+    before1hAt: left <= REMINDER_1H_MS ? now : null,
     overdueAt: null,
   };
 }
@@ -291,7 +294,10 @@ export function dueReminder(
   const t = now.getTime();
   const pick = (send: ReminderKey, earlier: ReminderKey[]) =>
     sentAt(send) ? null : { send, close: earlier.filter((k) => !sentAt(k)) };
-  if (t >= deadline) return pick('overdue', ['before24h', 'before3h']);
+  if (t >= deadline)
+    return pick('overdue', ['before24h', 'before3h', 'before1h']);
+  if (t >= deadline - REMINDER_1H_MS)
+    return pick('before1h', ['before24h', 'before3h']);
   if (t >= deadline - REMINDER_3H_MS) return pick('before3h', ['before24h']);
   if (t >= deadline - REMINDER_24H_MS) return pick('before24h', []);
   return null;

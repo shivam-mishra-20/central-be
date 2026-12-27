@@ -4,6 +4,7 @@
  *
  *   24 hours before the deadline   the teacher is reminded
  *   3 hours before                 the teacher is reminded again
+ *   1 hour before                  and once more, also when the papers were given that late
  *   at the deadline                the teacher and the admins are told it is overdue
  *
  * Each notice goes out once, and never once the status is Marks uploaded.
@@ -28,6 +29,9 @@ import {
   type LeanTest,
   type ReminderKey,
 } from './rules';
+
+/** What each reminder calls the time that is left. */
+const LEFT = { before24h: '24h', before3h: '3h', before1h: '1h' } as const;
 
 export interface ReminderRun {
   examined: number;
@@ -91,7 +95,7 @@ export async function runCheckingReminders(
               teacherId,
               notice: notices.reminder(
                 claimed,
-                due.send === 'before24h' ? '24h' : '3h',
+                LEFT[due.send],
                 new Date(deadline),
                 status,
               ),

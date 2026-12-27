@@ -47,6 +47,7 @@ export interface ITestChecking {
   reminders: {
     before24hAt: Date | null;
     before3hAt: Date | null;
+    before1hAt: Date | null;
     overdueAt: Date | null;
   };
 }
@@ -131,6 +132,7 @@ const checkingSchema = new Schema<ITestChecking>(
     reminders: {
       before24hAt: { type: Date, default: null },
       before3hAt: { type: Date, default: null },
+      before1hAt: { type: Date, default: null },
       overdueAt: { type: Date, default: null },
     },
   },

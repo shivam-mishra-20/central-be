@@ -247,6 +247,7 @@ function rules(): void {
     reminders: {
       before24hAt: null,
       before3hAt: null,
+      before1hAt: null,
       overdueAt: null,
       ...reminders,
     },
@@ -275,9 +276,42 @@ function rules(): void {
     { send: 'before3h', close: ['before24h'] },
   );
   eq(
-    'at the deadline: overdue',
+    '1 hour before: the last reminder',
     dueReminder(
       open({ before24hAt: new Date(), before3hAt: new Date() }),
+      new Date(deadline.getTime() - HOUR),
+    ),
+    { send: 'before1h', close: [] },
+  );
+  eq(
+    'half an hour before, the server was down since the day before: only the 1-hour one',
+    dueReminder(open(), new Date(deadline.getTime() - HOUR / 2)),
+    { send: 'before1h', close: ['before24h', 'before3h'] },
+  );
+  eq(
+    'papers given before there was a 1-hour reminder get it too',
+    dueReminder(
+      {
+        status: 'checking',
+        deadline,
+        reminders: {
+          before24hAt: new Date(),
+          before3hAt: new Date(),
+          overdueAt: null,
+        } as any,
+      },
+      new Date(deadline.getTime() - HOUR),
+    ),
+    { send: 'before1h', close: [] },
+  );
+  eq(
+    'at the deadline: overdue',
+    dueReminder(
+      open({
+        before24hAt: new Date(),
+        before3hAt: new Date(),
+        before1hAt: new Date(),
+      }),
       deadline,
     ),
     { send: 'overdue', close: [] },
@@ -297,6 +331,21 @@ function rules(): void {
       assignedLate.before3hAt === null &&
       assignedLate.overdueAt === null,
   );
+  const assignedVeryLate = freshReminders(
+    deadline,
+    new Date(deadline.getTime() - 2 * HOUR),
+  );
+  check(
+    'assigned 2 hours before: the 1-hour reminder still comes',
+    !!assignedVeryLate.before24hAt &&
+      !!assignedVeryLate.before3hAt &&
+      assignedVeryLate.before1hAt === null,
+  );
+  check(
+    'assigned half an hour before: no reminder, they have just been told',
+    !!freshReminders(deadline, new Date(deadline.getTime() - HOUR / 2))
+      .before1hAt,
+  );
   const assignedEarly = freshReminders(
     deadline,
     new Date(deadline.getTime() - 30 * HOUR),
@@ -305,6 +354,7 @@ function rules(): void {
     'assigned 30 hours before: every reminder is still due',
     !assignedEarly.before24hAt &&
       !assignedEarly.before3hAt &&
+      !assignedEarly.before1hAt &&
       !assignedEarly.overdueAt,
   );
 
@@ -1559,6 +1609,12 @@ async function reminders(
     [...a.sent, ...b.sent].filter((x) => x.testId === t.maths).length,
     1,
   );
+  eq(
+    '1 hour before: Ravi is reminded for the last time',
+    (await run(at(-HOUR))).told,
+    [[[String(p.ravi._id)], 'Reminder: checking due in 1 hour']],
+  );
+  eq('and not again', (await run(at(-HOUR + 60_000))).told, []);
   const overdue = await run(at(0));
   eq(
     'at the deadline: Ravi and both admins are told it is overdue',
@@ -1594,6 +1650,7 @@ async function reminders(
   };
   eq('no 24-hour reminder', await later(-24 * HOUR), []);
   eq('no 3-hour reminder', await later(-3 * HOUR), []);
+  eq('no 1-hour reminder', await later(-HOUR), []);
   eq('no overdue notice', await later(HOUR), []);
 
   section('A server down across the 24-hour mark');
@@ -1614,9 +1671,11 @@ async function reminders(
   const mark2 = sent.length;
   await runCheckingReminders(new Date(d3.getTime() - HOUR));
   eq(
-    'and the 24-hour one never follows',
-    staffNotices(mark2).filter((n) => n.title.includes('Biology')),
-    [],
+    'an hour before comes the 1-hour one, and the 24-hour one never follows',
+    staffNotices(mark2)
+      .filter((n) => n.title.startsWith('Reminder'))
+      .map((n) => n.title),
+    ['Reminder: checking due in 1 hour'],
   );
 
   section('A new deadline starts the reminders again');
@@ -1668,6 +1727,7 @@ async function overdueInList(
         reminders: {
           before24hAt: new Date(),
           before3hAt: new Date(),
+          before1hAt: new Date(),
           overdueAt: null,
         },
       },

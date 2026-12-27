@@ -28,6 +28,7 @@ export type CheckingEvent =
   | 'deadline_changed'
   | 'reminder_24h'
   | 'reminder_3h'
+  | 'reminder_1h'
   | 'overdue'
   | 'overdue_admin'
   | 'checked'
@@ -143,14 +144,14 @@ export const notices = {
 
   reminder(
     test: CheckingTest,
-    which: '24h' | '3h',
+    which: '24h' | '3h' | '1h',
     deadline: Date,
     status: CheckingStatus,
   ): StaffNotice {
-    const left = which === '24h' ? '24 hours' : '3 hours';
+    const left = { '24h': '24 hours', '3h': '3 hours', '1h': '1 hour' }[which];
     return forTeacher(
       test,
-      which === '24h' ? 'reminder_24h' : 'reminder_3h',
+      `reminder_${which}`,
       `Reminder: checking due in ${left}`,
       `${test.testName} (${testContext(test)}) is due by ${formatDeadline(deadline)}. Current status: ${CHECKING_LABELS[status]}. Please update the status.`,
     );

@@ -262,7 +262,7 @@ connectDB().then(async () => {
     const { TeacherEodReminderCron } = require('./services/TeacherEodReminderCron');
     TeacherEodReminderCron.init();
 
-    // Paper-checking reminders (24 h, 3 h) and overdue notices for offline tests
+    // Paper-checking reminders (24 h, 3 h, 1 h) and overdue notices for offline tests
     const { OfflineCheckingReminderCron } = require('./services/OfflineCheckingReminderCron');
     OfflineCheckingReminderCron.init();
 
