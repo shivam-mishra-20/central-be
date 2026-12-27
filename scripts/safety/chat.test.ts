@@ -339,6 +339,38 @@ async function main() {
   check('opening the chat marks its notice read, and only its',
     rowsIn('Notification').filter((n) => n.read).length === 1 && rowsIn('Notification').find((n) => n.read)?.data.conversationId === dm);
 
+  section('Indexes for a database that builds none at boot');
+  const { ensureChatIndexes } = require('../../src/services/chat/chatIndexes');
+  const built: { name: string; key: any; options: any }[] = [];
+  const fakeDb = {
+    collection: (name: string) => ({
+      indexes: async () => {
+        const own = built.filter((index) => index.name === name);
+        if (!own.length) throw Object.assign(new Error('ns does not exist'), { code: 26 });
+        return own.map((index) => ({ key: index.key, unique: index.options.unique }));
+      },
+      createIndex: async (key: any, options: any) => { built.push({ name, key, options }); return 'ok'; },
+    }),
+  };
+  const states = async (apply: boolean) => (await ensureChatIndexes(fakeDb, apply)).map((row: any) => row.state);
+  const dry = await states(false);
+  check('a dry run creates nothing', built.length === 0 && dry.length > 0 && dry.every((s: string) => s === 'absent'), dry.join());
+  check('then every missing one is created', (await states(true)).every((s: string) => s === 'created') && built.length === dry.length);
+  check('a second run changes nothing', (await states(true)).every((s: string) => s === 'present') && built.length === dry.length);
+  const uniqueOn = (fields: string) => built.find((index) => Object.keys(index.key).join() === fields && index.options.unique);
+  check('one chat for two people, groups left out',
+    uniqueOn('orgId,directKey')?.options.partialFilterExpression?.directKey?.$type === 'string', JSON.stringify(built));
+  check('one message for one send, others left out',
+    uniqueOn('conversation,sender,clientId')?.options.partialFilterExpression?.clientId?.$type === 'string');
+  check('one place in a chat, one block', Boolean(uniqueOn('conversation,user') && uniqueOn('user,blocked')));
+  check('only the chat’s own collections', built.every((index) => index.name.startsWith('chat')), built.map((i) => i.name).join());
+  built[0].options = {};
+  check('an index without its unique rule is reported', (await states(true))[0] === 'not unique');
+  const refused = await ensureChatIndexes(
+    { collection: () => ({ indexes: async () => { throw Object.assign(new Error('not allowed'), { code: 13 }); }, createIndex: async () => 'no' }) }, true,
+  ).then(() => false, () => true);
+  check('any other database error stops it', refused);
+
   await h.close();
   finish();
 }

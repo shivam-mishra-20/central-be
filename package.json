@@ -35,6 +35,7 @@
     "offline-tests:backfill": "ts-node --transpile-only scripts/offline-tests-backfill.ts",
     "schedule:teacher-ids": "ts-node --transpile-only scripts/schedule-teacher-ids.ts",
     "attendance:policy-seed": "ts-node --transpile-only scripts/attendance-policy-seed.ts",
+    "chat:indexes": "ts-node --transpile-only scripts/chat-indexes.ts",
     "schedule:seed-aliases": "ts-node --transpile-only scripts/seed-schedule-aliases.ts",
     "batches:merge-advanced-basic": "ts-node --transpile-only scripts/merge-advanced-basic-batches.ts",
     "verify:isolation-filter": "ts-node scripts/verify-isolation-filter.ts",
