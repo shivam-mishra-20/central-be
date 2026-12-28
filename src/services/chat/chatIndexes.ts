@@ -1,17 +1,19 @@
 /**
- * The indexes the chat collections need, read from their schemas, and one
- * function that creates the missing ones. Used by scripts/chat-indexes.ts.
+ * The indexes the chat collections and the Community need, read from their
+ * schemas, and one function that creates the missing ones. Used by
+ * scripts/chat-indexes.ts.
  *
  * The existing database builds no index at boot (core/tenancy/dataSource.ts).
  * Without these, two taps at the same moment can open two chats between the
  * same two people or store one message twice, and every list reads the whole
- * collection.
+ * collection. The Community needs its one for speed only.
  */
 import ChatBlock from '../../models/ChatBlock';
 import ChatConversation from '../../models/ChatConversation';
 import ChatMember from '../../models/ChatMember';
 import ChatMessage from '../../models/ChatMessage';
 import ChatReport from '../../models/ChatReport';
+import CommunityPost from '../../models/CommunityPost';
 
 export interface ChatIndex {
   collection: string;
@@ -33,7 +35,7 @@ export type IndexState = 'present' | 'absent' | 'created' | 'not unique';
 const isPluginIndex = (key: object) => Object.keys(key).every((field) => /(^|\.)(orgId|branchId)$/.test(field));
 
 export function chatIndexes(): ChatIndex[] {
-  return [ChatConversation, ChatMember, ChatMessage, ChatBlock, ChatReport].flatMap((model) =>
+  return [ChatConversation, ChatMember, ChatMessage, ChatBlock, ChatReport, CommunityPost].flatMap((model) =>
     model.schema
       .indexes()
       .filter(([key]) => !isPluginIndex(key))

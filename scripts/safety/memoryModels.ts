@@ -582,6 +582,9 @@ export function installMemoryModels(): void {
     });
     const rows = rowsOf((this.constructor as any).modelName);
     const i = rows.findIndex((r) => same(r._id, row._id));
+    // The one index every collection has: a second insert of an `_id` fails.
+    if (i >= 0 && this.isNew)
+      throw Object.assign(new Error('E11000 duplicate key error'), { code: 11000 });
     if (i >= 0) rows[i] = row;
     else rows.push(row);
     this.isNew = false;

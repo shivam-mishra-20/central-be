@@ -1,7 +1,7 @@
 import Notification, { type NotificationPriority } from '../models/Notification';
 import User from '../models/User';
 import SocketService from './SocketService';
-import { pushNotifications } from './pushDelivery';
+import { pushNotifications, type PushLevel } from './pushDelivery';
 import { INSTITUTE_ACCOUNT_CLAUSE } from '../utils/instituteAudience';
 
 /**
@@ -425,6 +425,45 @@ export async function sendChatNotification(
     await pushNotifications((created || []) as any[]);
   } catch (error) {
     console.error('[sendChatNotification] Error:', error);
+  }
+}
+
+const INBOX_PRIORITY: Record<PushLevel, NotificationPriority> = { urgent: 'high', normal: 'medium', quiet: 'low' };
+
+/**
+ * A post in the Community, to the people services/community chose.
+ *
+ * `level` is how loud the phone is about it. `private` keeps the words off a
+ * locked phone; the inbox, behind the sign-in, has them.
+ */
+export async function sendCommunityNotification(
+  people: { id: string; role: 'teacher' | 'admin' }[],
+  notice: { postId: string; title: string; body: string; level: PushLevel; private: boolean },
+): Promise<void> {
+  try {
+    if (people.length === 0) return;
+    const created = await Notification.insertMany(
+      people.map((person) => ({
+        userId: person.id,
+        type: 'general' as const,
+        title: notice.title,
+        message: notice.body,
+        data: {
+          type: 'community_post',
+          postId: notice.postId,
+          role: person.role,
+          screen: '/(teacher)/community',
+          level: notice.level,
+          ...(notice.private ? { private: true } : {}),
+        },
+        priority: INBOX_PRIORITY[notice.level],
+        read: false,
+      })),
+    );
+    (created || []).forEach((doc: any) => emitRealtimeNotification(doc.userId, doc));
+    await pushNotifications((created || []) as any[]);
+  } catch (error) {
+    console.error('[sendCommunityNotification] Error:', error);
   }
 }
 

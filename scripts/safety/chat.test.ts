@@ -363,7 +363,7 @@ async function main() {
   check('one message for one send, others left out',
     uniqueOn('conversation,sender,clientId')?.options.partialFilterExpression?.clientId?.$type === 'string');
   check('one place in a chat, one block', Boolean(uniqueOn('conversation,user') && uniqueOn('user,blocked')));
-  check('only the chat’s own collections', built.every((index) => index.name.startsWith('chat')), built.map((i) => i.name).join());
+  check('only the collections of the chat and the Community', built.every((index) => index.name.startsWith('chat') || index.name === 'communityposts'), built.map((i) => i.name).join());
   built[0].options = {};
   check('an index without its unique rule is reported', (await states(true))[0] === 'not unique');
   const refused = await ensureChatIndexes(

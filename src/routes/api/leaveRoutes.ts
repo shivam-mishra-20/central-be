@@ -8,6 +8,7 @@ import User from '../../models/User';
 import Notification from '../../models/Notification';
 import { authMiddleware } from '../../middlewares/authMiddleware';
 import { sendTeacherNotification } from '../../services/notificationService';
+import { publishCommunityEvent } from '../../services/community/communityEvents';
 
 const router = Router();
 
@@ -249,6 +250,18 @@ router.patch('/:leaveId/status', authMiddleware, async (req: Request, res: Respo
     }
 
     await leave.save();
+
+    // The staff feed gets the name and the dates, never the reason or the type.
+    if (status === 'approved')
+      void publishCommunityEvent({
+        type: 'leave_approved',
+        leaveId: String(leave._id),
+        teacherId: String(leave.teacherId),
+        teacherName: leave.teacherName,
+        startDate: leave.startDate,
+        endDate: leave.endDate,
+        actorId: String(user._id),
+      });
 
     // Find teacher and send notification
     console.log('[LeaveApproval] Finding teacher with ID:', leave.teacherId);

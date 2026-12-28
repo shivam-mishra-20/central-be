@@ -44,6 +44,7 @@ import bookmarkRoutes from './routes/api/bookmarkRoutes';
 import passwordResetRoutes from './routes/api/passwordResetRoutes';
 import sessionRoutes from './routes/api/sessionRoutes';
 import chatRoutes from './routes/api/chatRoutes';
+import communityRoutes from './routes/api/communityRoutes';
 import doubtRoutes from './routes/api/doubtRoutes';
 import lectureRoutes from './routes/api/lectureRoutes';
 import teacherRoutes from './routes/api/teacherRoutes';
@@ -480,6 +481,7 @@ app.use('/api/holidays', holidayRoutes);
 // Teacher dashboard routes
 app.use('/api/doubts', doubtRoutes);
 app.use('/api/chat', chatRoutes); // Direct messages and groups
+app.use('/api/community', communityRoutes); // The staff feed
 app.use('/api/lectures', lectureRoutes);
 app.use('/api/teacher', teacherRoutes);
 app.use('/api/subjects', subjectRoutes);

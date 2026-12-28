@@ -93,6 +93,13 @@ export const STUDENT_LEFT_BEHIND: Record<string, string> = {
   'AttendancePunch.teacherId': 'only teachers’ punches are stored',
   'AttendancePunch.machineUserId': 'only teachers’ punches are stored',
   'AttendanceCorrection.teacherId': 'only teachers’ punches are corrected',
+  'CommunityPost.author': 'only staff have the Community',
+  'CommunityPost.actor': 'only staff have the Community',
+  'CommunityPost.task.assignees': 'only staff have the Community',
+  'CommunityPost.task.completedBy': 'only staff have the Community',
+  'CommunityPost.readBy': 'only staff have the Community',
+  'CommunityPost.pinnedBy': 'only staff have the Community',
+  'CommunityPost.deletedBy': 'only staff have the Community',
   'AuditLog.userId': 'an audit log',
   'AiUsageEvent.userId': 'a usage log',
 };

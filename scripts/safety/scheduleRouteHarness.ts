@@ -126,6 +126,11 @@ export interface SentNotification {
   args: unknown[];
 }
 export const sent: SentNotification[] = [];
+/**
+ * The staff feed's own notices, kept apart: publishing a day posts there too,
+ * and `sent` is who was told about their classes.
+ */
+export const sentToCommunity: SentNotification[] = [];
 
 const notificationService = require('../../src/services/notificationService');
 /** The service itself, to check what it stores. Its pushes still throw (below). */
@@ -136,11 +141,16 @@ for (const name of Object.keys(notificationService)) {
     /^(send|notify)/.test(name)
   ) {
     notificationService[name] = async (...args: unknown[]) => {
-      sent.push({ fn: name, args });
+      (name === 'sendCommunityNotification' ? sentToCommunity : sent).push({
+        fn: name,
+        args,
+      });
     };
   }
 }
 const pushDelivery = require('../../src/services/pushDelivery');
+/** The real push delivery, for a suite that gives it a recorder with `__setExpoClient` first. */
+export const realPushDelivery = { ...pushDelivery };
 for (const name of Object.keys(pushDelivery)) {
   // `pushContentFor` only builds the text and data of a push.
   if (

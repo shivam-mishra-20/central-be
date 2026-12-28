@@ -221,6 +221,16 @@ four that changed:
   before the file is read. The handlers already refused everyone else, after
   taking the whole file.
 
+## The contract diff, 2026-12-26 → 2026-12-28 (Community)
+
+`api-contract-2026-12-28.txt`, 823 → 832: **9 additions, no removals or
+alterations**, all under the new `/api/community` mount: the feed teachers and
+admins share. Each is `authMiddleware`; who may enter is one rule in
+`services/community/communityPeople.ts` (active staff only, checked in the
+route's own wrapper, so the parser does not print it), and who may see or
+change which post is in `services/community/communityService.ts`.
+`safety:community` covers both.
+
 ## Re-checking
 
 ```

@@ -42,6 +42,7 @@ import ScheduleDayVersion, {
 } from '../../models/ScheduleDayVersion';
 import User from '../../models/User';
 import { logAudit } from '../../utils/logger';
+import { publishCommunityEvent } from '../community/communityEvents';
 import {
   sendScheduleNotification,
   sendTeacherNotification,
@@ -751,7 +752,7 @@ function announce(
   dateKey: string,
   action: DayAction,
   userId: string,
-  { changed, version, summary, messages }: DayOutcome,
+  { changed, version, firstPublish, summary, messages }: DayOutcome,
 ): void {
   if (!changed) return;
   const failed = (error: unknown) =>
@@ -772,6 +773,15 @@ function announce(
       'schedule',
       dateKey,
     ).catch(failed);
+  // The staff feed hears of a whole day, not of each class corrected on it.
+  if (action === 'publish' || action === 'restore')
+    void publishCommunityEvent({
+      type: 'schedule_published',
+      dateKey,
+      version,
+      firstPublish,
+      actorId: userId,
+    });
   void logAudit(userId, `schedule.day.${action}`, dateKey, {
     version,
     ...summary,

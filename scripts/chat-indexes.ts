@@ -1,7 +1,7 @@
 /**
- * Creates the indexes the chat (Messages in the app) needs. The existing
- * database builds none at boot, so run this once when the chat is deployed,
- * before people start using it.
+ * Creates the indexes the chat (Messages in the app) and the Community need.
+ * The existing database builds none at boot, so run this once when the chat is
+ * deployed, before people start using it, and once more for the Community.
  *
  * DRY RUN BY DEFAULT: without --apply it connects, prints which indexes exist
  * and changes nothing. It never drops an index and touches no document.
