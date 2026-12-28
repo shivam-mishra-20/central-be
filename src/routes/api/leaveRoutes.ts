@@ -2,6 +2,7 @@ import { requireTenantScope } from '../../core/tenancy';
 import { staffHolds } from '../../middlewares/requirePermission';
 import { hasAdminFeature } from '../../core/rbac/adminFeatures';
 import { Router, Request, Response } from 'express';
+import { isValidObjectId } from 'mongoose';
 import Leave from '../../models/Leave';
 import User from '../../models/User';
 import Notification from '../../models/Notification';
@@ -253,7 +254,8 @@ router.patch('/:leaveId/status', authMiddleware, async (req: Request, res: Respo
     console.log('[LeaveApproval] Finding teacher with ID:', leave.teacherId);
     const teacher = await User.findOne({
       $or: [
-        { _id: leave.teacherId },
+        // A Firebase id here is refused by the database as "not an id", after the leave was already saved.
+        ...(isValidObjectId(leave.teacherId) ? [{ _id: leave.teacherId }] : []),
         { firebaseUid: leave.teacherId }
       ]
     });
