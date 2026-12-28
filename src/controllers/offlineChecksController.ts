@@ -36,6 +36,7 @@ import {
   resultsStatusOf,
   type LeanTest,
 } from '../services/offlineTests/rules';
+import { presentPaper } from '../services/offlineTests/questionPaper';
 import type { ITestChecking } from '../models/TestResult';
 import { todayKey } from '../utils/istDate';
 
@@ -97,7 +98,7 @@ function fail(res: Response, error: unknown, label: string) {
 async function loadTest(req: Request, res: Response) {
   const id = String(req.params.id || '');
   const test = mongoose.Types.ObjectId.isValid(id)
-    ? await TestResult.findById(id)
+    ? await TestResult.findById(id).select('+questionPaper')
     : null;
   if (!test) {
     res.status(404).json({ message: 'Test not found' });
@@ -127,6 +128,7 @@ function presentTest(test: unknown, now = new Date()) {
     ...students,
     resultsStatus,
     checking: presentChecking(fields.checking, now),
+    questionPaper: presentPaper(fields),
   };
 }
 
@@ -265,7 +267,7 @@ export const getMyChecking = async (req: Request, res: Response) => {
     const now = new Date();
     const tests = await TestResult.find({ 'checking.teacherId': me })
       .select(
-        '_id testName testDate class batch subject maxMarks studentResults note checking createdAt',
+        '_id testName testDate class batch subject maxMarks studentResults note checking createdAt +questionPaper',
       )
       .sort({ 'checking.deadline': 1 })
       .lean<LeanTest[]>();

@@ -25,6 +25,8 @@ import {
   type Outgoing,
 } from '../services/offlineTests/checking';
 import { hasResults, keepUnsentRows, resultsStatusOf, withBlanksAbsent } from '../services/offlineTests/rules';
+import { deleteTestAndPaper, presentPaper } from '../services/offlineTests/questionPaper';
+import { derivedId } from '../utils/derivedId';
 import { actorOf, presentChecking } from './offlineChecksController';
 
 /*
@@ -220,10 +222,20 @@ async function notifyUpcomingTest(test: any): Promise<void> {
   await test.save();
 }
 
+/** The test this person already created with this request, if any. */
+async function createdBefore(id: mongoose.Types.ObjectId | undefined, userId: unknown) {
+  return id ? TestResult.findOne({ _id: id, createdBy: String(userId) }).lean() : null;
+}
+
 // Create a new test
+//
+// `clientId` (optional) names this request: sent again after a lost answer it
+// gives back the test already created, with `alreadyCreated: true`.
 export const createTest = async (req: Request, res: Response) => {
+  const authUser = (req as any).user;
+  const clientId = typeof req.body?.clientId === 'string' ? req.body.clientId.slice(0, 100) : '';
+  const ownId = clientId ? derivedId('offline-test', String(authUser.id), clientId) : undefined;
   try {
-    const authUser = (req as any).user;
     const { testName, testDate, class: className, batch, subject, maxMarks, studentResults } = req.body;
 
     if (!testName || !testDate || !className || !subject || !maxMarks) {
@@ -231,6 +243,7 @@ export const createTest = async (req: Request, res: Response) => {
     }
 
     const newTest = new TestResult({
+      ...(ownId ? { _id: ownId } : {}),
       testName,
       testDate,
       class: className,
@@ -258,6 +271,10 @@ export const createTest = async (req: Request, res: Response) => {
     res.status(201).json(newTest);
   } catch (error: any) {
     if (refusal(res, error)) return;
+    if (error?.code === 11000) {
+      const existing = await createdBefore(ownId, authUser.id);
+      if (existing) return res.json({ ...existing, alreadyCreated: true });
+    }
     console.error('[TestResults] Create error:', error);
     res.status(500).json({ message: 'Failed to create test', error: error.message });
   }
@@ -284,6 +301,7 @@ export const getAllTests = async (req: Request, res: Response) => {
     if (search) query.testName = { $regex: search, $options: 'i' };
 
     const tests = await TestResult.find(query)
+      .select('+questionPaper')
       .sort({ testDate: -1, createdAt: -1 })
       .lean();
 
@@ -300,6 +318,7 @@ export const getAllTests = async (req: Request, res: Response) => {
     const enriched = tests.map((t: any) => ({
       ...forViewer(authUser, t),
       checking: presentChecking(forViewer(authUser, t).checking, now),
+      questionPaper: presentPaper(t),
       resultsStatus: resultsStatusOf(t),
       canManage: canManageTest(authUser, t),
       assignedToMe: isAssignedTeacher(authUser, t),
@@ -329,7 +348,7 @@ export const getAllTests = async (req: Request, res: Response) => {
 export const getTestById = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const test = await TestResult.findById(id).lean();
+    const test = await TestResult.findById(id).select('+questionPaper').lean();
 
     if (!test) {
       return res.status(404).json({ message: 'Test not found' });
@@ -345,6 +364,7 @@ export const getTestById = async (req: Request, res: Response) => {
     res.json({
       ...visible,
       checking: presentChecking(visible.checking),
+      questionPaper: presentPaper(test),
       resultsStatus: resultsStatusOf(test),
       canManage: canManageTest(viewer, test as any),
       assignedToMe: isAssignedTeacher(viewer, test as any),
@@ -561,7 +581,7 @@ export const deleteTest = async (req: Request, res: Response) => {
     if (!canManageTest((req as any).user, test)) {
       return res.status(403).json(NOT_YOUR_TEST);
     }
-    await TestResult.deleteOne({ _id: test._id });
+    await deleteTestAndPaper(test._id);
 
     console.log(`[TestResults] Deleted test: ${test.testName}`);
     res.json({ message: 'Test deleted successfully' });

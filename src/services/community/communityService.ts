@@ -11,9 +11,8 @@
  * are, nor what they caused themselves, nor anything older than a month or from
  * before they joined: a new teacher does not start with a hundred unread.
  */
-import { createHash } from 'crypto';
 import { Types, type Document } from 'mongoose';
-import { currentOrgId, requireTenantScope } from '../../core/tenancy';
+import { requireTenantScope } from '../../core/tenancy';
 import { ownOrg } from '../../core/tenancy/queryScope';
 import CommunityPost, {
   POST_AUDIENCES,
@@ -28,6 +27,7 @@ import CommunityPost, {
 } from '../../models/CommunityPost';
 import Notification from '../../models/Notification';
 import User from '../../models/User';
+import { derivedId } from '../../utils/derivedId';
 import { isDateKey } from '../../utils/istDate';
 import { communityStaff, type CommunityViewer } from './communityPeople';
 
@@ -59,10 +59,7 @@ type Row = Omit<ICommunityPost, keyof Document> & { _id: Types.ObjectId };
 // ── Identity ────────────────────────────────────────────────────────────────
 
 /** The id of the post about `parts`, in this organization. The same parts are always the same post. */
-export function postIdFor(...parts: string[]): Types.ObjectId {
-  const key = [currentOrgId() ?? '', ...parts].join('\u0000');
-  return new Types.ObjectId(createHash('sha256').update(key).digest('hex').slice(0, 24));
-}
+export const postIdFor = derivedId;
 
 export type NewPost = Pick<ICommunityPost, '_id' | 'type' | 'audience' | 'title' | 'body'> &
   Partial<Pick<ICommunityPost, 'priority' | 'author' | 'authorName' | 'actor' | 'eventType' | 'entity' | 'task'>>;

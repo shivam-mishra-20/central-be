@@ -38,6 +38,7 @@ import {
   type LeanTest,
   type ResultsStatus,
 } from './rules';
+import { presentPaper, type PresentedPaper } from './questionPaper';
 import { todayKey } from '../../utils/istDate';
 
 export const SORTS = [
@@ -205,7 +206,7 @@ function segmentsFor(sort: SortKey, base: Clause[], today: string): Segment[] {
 }
 
 const LIST_FIELDS =
-  '_id testName testDate class batch subject maxMarks studentResults note checking resultsDeclaredAt createdBy createdAt updatedAt';
+  '_id testName testDate class batch subject maxMarks studentResults note checking resultsDeclaredAt createdBy createdAt updatedAt +questionPaper';
 
 /** Read one page across the segments, in order. */
 async function readPage(
@@ -267,6 +268,7 @@ export function presentListItem(
           overdue: isOverdue(test.checking, now),
         }
       : null,
+    questionPaper: presentPaper(test),
     createdBy: test.createdBy,
     createdByName: names[String(test.createdBy)] || '',
     createdAt: test.createdAt,
@@ -335,16 +337,79 @@ export async function listTests(
   };
 }
 
+const HAS_PAPER: Clause = { questionPaper: { $ne: null } };
+
+export interface PaperListAnswer {
+  items: {
+    _id: string;
+    testName: string;
+    testDate: string;
+    class: string;
+    batch: string;
+    subject: string;
+    createdByName: string;
+    questionPaper: PresentedPaper | null;
+  }[];
+  total: number;
+  page: number;
+  pages: number;
+  classes: string[];
+  subjects: string[];
+}
+
+/**
+ * Every test that has a question paper, newest first, for any teacher: the
+ * test and its paper, never marks, notes or who is checking.
+ */
+export async function listPapers(
+  params: ListParams,
+  creatorNames: (ids: string[]) => Promise<Record<string, string>>,
+): Promise<PaperListAnswer> {
+  const filter = all([HAS_PAPER, ...scopeClauses(params)]);
+  const [rows, total, options] = await Promise.all([
+    TestResult.find(filter)
+      .select(
+        '_id testName testDate class batch subject createdBy +questionPaper',
+      )
+      .sort(NEWEST)
+      .skip((params.page - 1) * params.pageSize)
+      .limit(params.pageSize)
+      .lean<LeanTest[]>(),
+    TestResult.countDocuments(filter),
+    filterOptions(HAS_PAPER),
+  ]);
+  const names = await creatorNames([
+    ...new Set(rows.map((r) => String(r.createdBy || '')).filter(Boolean)),
+  ]);
+  return {
+    items: rows.map((test) => ({
+      _id: String(test._id),
+      testName: test.testName,
+      testDate: test.testDate,
+      class: test.class,
+      batch: test.batch || '',
+      subject: test.subject,
+      createdByName: names[String(test.createdBy)] || '',
+      questionPaper: presentPaper(test),
+    })),
+    total,
+    page: params.page,
+    pages: Math.max(1, Math.ceil(total / params.pageSize)),
+    classes: options.classes,
+    subjects: options.subjects,
+  };
+}
+
 /** Values the filters offer, from the organization's own tests. */
-export async function filterOptions(): Promise<{
+export async function filterOptions(among: Clause = {}): Promise<{
   classes: string[];
   batches: string[];
   subjects: string[];
 }> {
   const [classes, batches, subjects] = await Promise.all([
-    TestResult.distinct('class'),
-    TestResult.distinct('batch'),
-    TestResult.distinct('subject'),
+    TestResult.distinct('class', among),
+    TestResult.distinct('batch', among),
+    TestResult.distinct('subject', among),
   ]);
   const clean = (values: unknown[]) =>
     [

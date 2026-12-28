@@ -32,6 +32,7 @@ import {
 import type {
   CheckingStatus,
   ICheckingHistoryEntry,
+  IQuestionPaper,
   ITestChecking,
   ITestNote,
 } from '../../models/TestResult';
@@ -49,6 +50,7 @@ export interface LeanTest {
   note?: ITestNote | null;
   checking?: ITestChecking | null;
   checkingHistory?: ICheckingHistoryEntry[];
+  questionPaper?: IQuestionPaper | null;
   resultsDeclaredAt?: Date | null;
   createdBy?: string;
   createdAt?: Date;

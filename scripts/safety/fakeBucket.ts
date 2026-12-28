@@ -14,26 +14,40 @@ export const bucketLog = {
   saved: [] as string[],
   signed: [] as string[],
   deleted: [] as string[],
+  /** What each signed link was asked to be, in the order of `signed`. */
+  signedAs: [] as { expires: number; responseDisposition?: string; responseType?: string }[],
   clear(): void {
     this.saved.length = 0;
     this.signed.length = 0;
     this.deleted.length = 0;
+    this.signedAs.length = 0;
   },
 };
+
+/** The files the bucket holds now, with how each was stored. */
+export const bucketFiles = new Map<string, { bytes: Buffer; options: any }>();
+
+/** Set one to make the bucket refuse that. */
+export const bucketFails = { save: false, delete: false };
 
 const bucket = {
   name: 'test-bucket',
   file(path: string) {
     return {
       name: path,
-      async save() {
+      async save(bytes: Buffer, options: any) {
+        if (bucketFails.save) throw new Error('the bucket did not answer');
         bucketLog.saved.push(path);
+        bucketFiles.set(path, { bytes, options });
       },
       async delete() {
+        if (bucketFails.delete) throw new Error('the bucket did not answer');
         bucketLog.deleted.push(path);
+        bucketFiles.delete(path);
       },
-      async getSignedUrl() {
+      async getSignedUrl(options: any) {
         bucketLog.signed.push(path);
+        bucketLog.signedAs.push(options);
         return [`https://signed.example/${path}`];
       },
       async makePublic() {

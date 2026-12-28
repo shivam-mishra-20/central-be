@@ -52,6 +52,21 @@ export interface ITestChecking {
   };
 }
 
+/**
+ * The question paper: one private PDF. Staff only. `select: false` leaves it
+ * out of every read that does not ask for it (`+questionPaper`), so a student
+ * or parent reader cannot carry even its name. `storagePath` stays on the
+ * server: staff get presentPaper() (services/offlineTests/questionPaper.ts).
+ */
+export interface IQuestionPaper {
+  storagePath: string;
+  fileName: string;
+  size: number;
+  uploadedBy: string;
+  uploadedByName: string;
+  uploadedAt: Date;
+}
+
 export type CheckingHistoryAction =
   | 'assigned'
   | 'reassigned'
@@ -100,6 +115,8 @@ export interface ITestResult extends Document {
   note?: ITestNote | null;
   checking?: ITestChecking | null;
   checkingHistory: ICheckingHistoryEntry[];
+  /** Only on a test read with `+questionPaper`. */
+  questionPaper?: IQuestionPaper | null;
   createdBy: string; // Teacher who created the test
   createdAt: Date;
   updatedAt: Date;
@@ -157,6 +174,18 @@ const checkingHistorySchema = new Schema<ICheckingHistoryEntry>(
     previousDeadline: Date,
     status: { type: String, enum: CHECKING_STATUS_VALUES },
     previousStatus: { type: String, enum: CHECKING_STATUS_VALUES },
+  },
+  { _id: false },
+);
+
+const questionPaperSchema = new Schema<IQuestionPaper>(
+  {
+    storagePath: { type: String, required: true },
+    fileName: { type: String, required: true, trim: true, maxlength: 200 },
+    size: { type: Number, required: true, min: 1 },
+    uploadedBy: { type: String, required: true },
+    uploadedByName: { type: String, default: '' },
+    uploadedAt: { type: Date, required: true },
   },
   { _id: false },
 );
@@ -255,6 +284,7 @@ const testResultSchema = new Schema<ITestResult>(
     note: { type: noteSchema, default: null },
     checking: { type: checkingSchema, default: null },
     checkingHistory: { type: [checkingHistorySchema], default: [] },
+    questionPaper: { type: questionPaperSchema, select: false },
     createdBy: {
       type: String,
       required: true,

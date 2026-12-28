@@ -226,6 +226,7 @@ export interface Harness {
     user: TestUser | null,
     file: { field: string; name: string; content: Buffer; type?: string } | null,
     fields?: Record<string, string>,
+    method?: string,
   ): Promise<Reply>;
   close(): Promise<void>;
 }
@@ -276,7 +277,7 @@ export async function bootRoutes(
       });
       return replyOf(res);
     },
-    async upload(path, user, file, fields = {}) {
+    async upload(path, user, file, fields = {}, method = 'POST') {
       const form = new FormData();
       for (const [name, value] of Object.entries(fields))
         form.append(name, value);
@@ -288,7 +289,7 @@ export async function bootRoutes(
         );
       return replyOf(
         await fetch(`http://127.0.0.1:${port}${path}`, {
-          method: 'POST',
+          method,
           headers: user ? { authorization: `Bearer ${user.token}` } : {},
           body: form,
         }),

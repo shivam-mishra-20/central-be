@@ -55,6 +55,8 @@ export const STORAGE_MODULES = [
   // Documents a family uploads with an admission application (report card,
   // photo, certificates). Private; staff read them through signed links.
   'admissions',
+  // Question papers of offline tests, one folder per test. Private, staff only.
+  'offline-tests',
 ] as const;
 
 export type StorageModule = (typeof STORAGE_MODULES)[number];

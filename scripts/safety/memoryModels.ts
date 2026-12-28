@@ -10,10 +10,14 @@
  * pre('validate') hooks), the router, its middleware and handlers.
  *
  * What it does NOT reproduce is MongoDB itself: no indexes, no aggregation,
- * none of the query hooks a plugin registers (the tenancy plugin's filters
- * included), and no transactions: `startSession` answers as a server without
+ * none of the query hooks a plugin registers, and no transactions: `startSession` answers as a server without
  * them does, so `inTransaction` runs its work with no session. An operator the evaluator does not know throws,
  * so a test can never pass by silently ignoring part of a query.
+ *
+ * Two things readers rely on are reproduced: a path declared `select: false` is
+ * left out unless the query asks for it (`+path`), and a model that has an
+ * `orgId` is read within the organization in context, as the tenancy plugin
+ * does, whenever enforcement is on (the harness turns it off by default).
  *
  * Install it before the first query; `reset()` empties every collection.
  */
@@ -23,6 +27,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import mongoose from 'mongoose';
+import { currentOrgId, readFilterFor } from '../../src/core/tenancy';
 
 type Doc = Record<string, any>;
 
@@ -197,6 +202,36 @@ export function matches(doc: Doc, query: Doc | null | undefined): boolean {
   });
 }
 
+// ── What a reader is given ──────────────────────────────────────────────────
+
+/** The filter as the tenancy plugin would narrow it. */
+function scoped(model: any, filter: Doc = {}): Doc {
+  if (!model.schema.path('orgId')) return filter;
+  const own = readFilterFor(currentOrgId());
+  return own ? { $and: [filter, own] } : filter;
+}
+
+/** Paths declared `select: false`. */
+function hiddenPaths(model: any): string[] {
+  const hidden: string[] = [];
+  model.schema.eachPath((path: string, type: any) => {
+    if (type.options?.select === false) hidden.push(path);
+  });
+  return hidden;
+}
+
+function plusPaths(spec: unknown): string[] {
+  return typeof spec === 'string'
+    ? spec.split(/\s+/).filter((f) => f.startsWith('+')).map((f) => f.slice(1))
+    : [];
+}
+
+function withoutHidden(model: any, row: Doc, shown: ReadonlySet<string>): Doc {
+  for (const path of hiddenPaths(model))
+    if (!shown.has(path)) unsetPath(row, path);
+  return row;
+}
+
 // ── Updates ─────────────────────────────────────────────────────────────────
 
 function setPath(doc: Doc, path: string, value: any): void {
@@ -298,6 +333,7 @@ class MemoryQuery implements PromiseLike<any> {
   private sortSpec: Doc | null = null;
   private limitN: number | null = null;
   private skipN = 0;
+  private readonly shown = new Set<string>();
 
   constructor(
     private readonly model: any,
@@ -306,7 +342,8 @@ class MemoryQuery implements PromiseLike<any> {
     private readonly field?: string,
   ) {}
 
-  select(): this {
+  select(spec?: unknown): this {
+    for (const path of plusPaths(spec)) this.shown.add(path);
     return this;
   }
   populate(): this {
@@ -354,8 +391,9 @@ class MemoryQuery implements PromiseLike<any> {
   }
 
   async exec(): Promise<any> {
+    const filter = scoped(this.model, this.filter);
     let rows = rowsOf(this.model.modelName).filter((row) =>
-      matches(row, this.filter),
+      matches(row, filter),
     );
     if (this.op === 'count') return rows.length;
     if (this.op === 'distinct') {
@@ -383,9 +421,10 @@ class MemoryQuery implements PromiseLike<any> {
       this.skipN,
       this.limitN === null ? undefined : this.skipN + this.limitN,
     );
-    const out = rows.map((row) =>
-      this.asLean ? clone(row) : this.model.hydrate(clone(row)),
-    );
+    const out = rows.map((stored) => {
+      const row = withoutHidden(this.model, clone(stored), this.shown);
+      return this.asLean ? row : this.model.hydrate(row);
+    });
     return this.op === 'findOne' ? (out[0] ?? null) : out;
   }
 
@@ -413,6 +452,27 @@ function settled(value: () => Promise<any>): any {
     promise[m] = m === 'exec' ? () => value() : () => promise;
   }
   return promise;
+}
+
+/** `settled` for one document: `select` and `lean` decide what comes back. */
+function settledDoc(model: any, value: () => Promise<Doc | null>, asLean = false): any {
+  const shown = new Set<string>();
+  let lean = asLean;
+  const query = settled(async () => {
+    const row = await value();
+    if (!row) return null;
+    withoutHidden(model, row, shown);
+    return lean ? row : model.hydrate(row);
+  });
+  query.select = (spec: unknown) => {
+    for (const path of plusPaths(spec)) shown.add(path);
+    return query;
+  };
+  query.lean = () => {
+    lean = true;
+    return query;
+  };
+  return query;
 }
 
 // ── Installation ────────────────────────────────────────────────────────────
@@ -453,7 +513,8 @@ export function installMemoryModels(): void {
   };
   Model.exists = function (filter: Doc = {}) {
     return settled(async () => {
-      const row = rowsOf(this.modelName).find((r) => matches(r, filter));
+      const own = scoped(this, filter);
+      const row = rowsOf(this.modelName).find((r) => matches(r, own));
       return row ? { _id: row._id } : null;
     });
   };
@@ -463,24 +524,23 @@ export function installMemoryModels(): void {
     update: Doc,
     options: Doc = {},
   ) {
-    return settled(async () => {
-      const row = rowsOf(this.modelName).find((r) => matches(r, filter));
-      if (!row) {
-        if (!options.upsert) return null;
-        const inserted = insertForUpsert(this.modelName, filter, update);
-        const after = options.new || options.returnDocument === 'after';
-        return after
-          ? options.lean
-            ? clone(inserted)
-            : this.hydrate(clone(inserted))
-          : null;
-      }
-      const before = clone(row);
-      applyUpdate(row, update);
-      const result =
-        options.new || options.returnDocument === 'after' ? clone(row) : before;
-      return options.lean ? result : this.hydrate(result);
-    });
+    const after = options.new || options.returnDocument === 'after';
+    return settledDoc(
+      this,
+      async () => {
+        const own = scoped(this, filter);
+        const row = rowsOf(this.modelName).find((r) => matches(r, own));
+        if (!row) {
+          if (!options.upsert) return null;
+          const inserted = insertForUpsert(this.modelName, filter, update);
+          return after ? clone(inserted) : null;
+        }
+        const before = clone(row);
+        applyUpdate(row, update);
+        return after ? clone(row) : before;
+      },
+      options.lean,
+    );
   };
   Model.findByIdAndUpdate = function (
     id: unknown,
@@ -490,12 +550,11 @@ export function installMemoryModels(): void {
     return this.findOneAndUpdate({ _id: id }, update, options);
   };
   Model.findOneAndDelete = function (filter: Doc) {
-    return settled(async () => {
+    return settledDoc(this, async () => {
+      const own = scoped(this, filter);
       const rows = rowsOf(this.modelName);
-      const i = rows.findIndex((r) => matches(r, filter));
-      if (i < 0) return null;
-      const [row] = rows.splice(i, 1);
-      return this.hydrate(row);
+      const i = rows.findIndex((r) => matches(r, own));
+      return i < 0 ? null : rows.splice(i, 1)[0];
     });
   };
   Model.findByIdAndDelete = function (id: unknown) {
@@ -505,7 +564,8 @@ export function installMemoryModels(): void {
   const updateWhere = (many: boolean) =>
     function (this: any, filter: Doc, update: Doc, options: Doc = {}) {
       return settled(async () => {
-        const hits = rowsOf(this.modelName).filter((r) => matches(r, filter));
+        const own = scoped(this, filter);
+        const hits = rowsOf(this.modelName).filter((r) => matches(r, own));
         const targets = many ? hits : hits.slice(0, 1);
         for (const row of targets) applyUpdate(row, update);
         if (!targets.length && options.upsert) {
@@ -531,11 +591,12 @@ export function installMemoryModels(): void {
   const deleteWhere = (many: boolean) =>
     function (this: any, filter: Doc = {}) {
       return settled(async () => {
+        const own = scoped(this, filter);
         const rows = rowsOf(this.modelName);
         const keep: Doc[] = [];
         let deleted = 0;
         for (const row of rows) {
-          if ((many || deleted === 0) && matches(row, filter)) deleted++;
+          if ((many || deleted === 0) && matches(row, own)) deleted++;
           else keep.push(row);
         }
         rows.splice(0, rows.length, ...keep);
@@ -585,8 +646,14 @@ export function installMemoryModels(): void {
     // The one index every collection has: a second insert of an `_id` fails.
     if (i >= 0 && this.isNew)
       throw Object.assign(new Error('E11000 duplicate key error'), { code: 11000 });
-    if (i >= 0) rows[i] = row;
-    else rows.push(row);
+    if (i >= 0) {
+      // MongoDB is only sent what changed: a path this document was read
+      // without stays as it was stored.
+      for (const path of hiddenPaths(this.constructor))
+        if (getPath(row, path) === undefined && getPath(rows[i], path) !== undefined && !this.isModified(path))
+          setPath(row, path, getPath(rows[i], path));
+      rows[i] = row;
+    } else rows.push(row);
     this.isNew = false;
     return this;
   };

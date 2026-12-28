@@ -28,6 +28,16 @@ import {
   setTestChecking,
   setTestNote,
 } from '../../controllers/offlineChecksController';
+import {
+  deletePaper,
+  getPaperLink,
+  getPapers,
+  onePdf,
+  putPaper,
+  requireActiveStaff,
+  requireOwnTest,
+} from '../../controllers/offlinePapersController';
+import { uploadLimiter } from '../../middlewares/rateLimiter';
 import { requireAdminAccount, requirePermissionOrAssigned } from '../../services/offlineTests/access';
 
 /** Teachers and admins; what they may touch is checked in the handler. */
@@ -73,6 +83,14 @@ router.delete('/tests/:id/checking', authMiddleware, requireStaffPermission('exa
 // The assigned teacher (or an admin): status, and the teacher's own list.
 router.put('/tests/:id/checking/status', authMiddleware, requireStaffAccount, setCheckingStatus);
 router.get('/checking/mine', authMiddleware, requireStaffAccount, getMyChecking);
+
+// Question papers: whoever may edit the test adds, replaces or removes its
+// paper; every active teacher and admin may open any paper, and list the tests
+// that have one. Students and parents have no route to them.
+router.put('/tests/:id/question-paper', authMiddleware, requireStaffPermission('exams.update'), requireOwnTest, uploadLimiter, onePdf, putPaper);
+router.delete('/tests/:id/question-paper', authMiddleware, requireStaffPermission('exams.update'), requireOwnTest, deletePaper);
+router.get('/tests/:id/question-paper', authMiddleware, requireActiveStaff, getPaperLink);
+router.get('/question-papers', authMiddleware, requireActiveStaff, getPapers);
 
 // Student results routes
 router.get('/students/:studentId/results', authMiddleware, getStudentResults);

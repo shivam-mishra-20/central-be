@@ -264,6 +264,13 @@ export async function putTenantFile(input: PutTenantFileInput): Promise<StoredFi
   };
 }
 
+/** What the bucket answers with, when that is not what the object was stored with. */
+export interface ServeAs {
+  /** A whole Content-Disposition header: shown or saved, and under which name. */
+  disposition: string;
+  contentType: string;
+}
+
 /**
  * A signed, expiring URL for a tenant path.
  *
@@ -273,7 +280,7 @@ export async function putTenantFile(input: PutTenantFileInput): Promise<StoredFi
  */
 export async function signedUrlForTenantPath(
   storagePath: string,
-  options: { ttlMs?: number; orgId?: string | null } = {},
+  options: { ttlMs?: number; orgId?: string | null; serveAs?: ServeAs } = {},
 ): Promise<string> {
   const orgId = options.orgId ?? currentOrgId();
 
@@ -291,11 +298,11 @@ export async function signedUrlForTenantPath(
   // is unchanged by this function.
   if (isLegacyNamespacePath(storagePath)) {
     if (!legacyStorageCompatEnabled()) throw new StorageAccessDenied();
-    return signUnchecked(storagePath, options.ttlMs);
+    return signUnchecked(storagePath, options.ttlMs, options.serveAs);
   }
 
   if (!pathBelongsToOrg(storagePath, orgId)) throw new StorageAccessDenied();
-  return signUnchecked(storagePath, options.ttlMs);
+  return signUnchecked(storagePath, options.ttlMs, options.serveAs);
 }
 
 /**
@@ -422,10 +429,18 @@ export async function downloadUnchecked(storagePath: string): Promise<Buffer> {
 export async function signUnchecked(
   storagePath: string,
   ttlMs: number = DEFAULT_SIGNED_URL_TTL_MS,
+  serveAs?: ServeAs,
 ): Promise<string> {
   const [url] = await getBucket()
     .file(storagePath)
-    .getSignedUrl({ action: 'read', expires: Date.now() + ttlMs, version: 'v4' });
+    .getSignedUrl({
+      action: 'read',
+      expires: Date.now() + ttlMs,
+      version: 'v4',
+      ...(serveAs
+        ? { responseDisposition: serveAs.disposition, responseType: serveAs.contentType }
+        : {}),
+    });
   return url;
 }
 
