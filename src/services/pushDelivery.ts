@@ -22,15 +22,24 @@
  * only the ids the app needs to open the right screen — which then loads the
  * protected detail through the authenticated API.
  *
+ * ── How loud it is ──────────────────────────────────────────────────────────
+ * `data.level` picks the sound, the priority and the phone's channel
+ * (DELIVERY). A notification without one is sent as all of them always were.
+ *
  * ── When Expo says no ───────────────────────────────────────────────────────
  * DeviceNotRegistered: the token is dead — removed from PushDevice and cleared
  * from User.pushToken. InvalidCredentials: the organization's build has no FCM
  * key attached in EAS — recorded on its devices so the console can say so.
+ *
+ * Expo answers twice. The ticket comes at once and catches the tokens it already
+ * knows are dead. What FCM and APNs said is in the receipt, a few minutes later,
+ * and an app that was uninstalled usually shows up only there.
  */
 
 import {
   Expo,
   type ExpoPushMessage,
+  type ExpoPushReceipt,
   type ExpoPushTicket,
 } from 'expo-server-sdk';
 import mongoose from 'mongoose';
@@ -46,7 +55,8 @@ export function __setExpoClient(
   client: Pick<
     Expo,
     'sendPushNotificationsAsync' | 'chunkPushNotifications'
-  > | null,
+  > &
+    Partial<Pick<Expo, 'getPushNotificationReceiptsAsync'>> | null,
 ): void {
   expo = (client as Expo) ?? new Expo();
 }
@@ -65,12 +75,49 @@ const ROUTING_KEYS = [
   'homeworkId',
   'materialId',
   'leaveId',
+  'postId',
+  'level',
 ] as const;
 
 /** Events whose text carries a mark: the push says something is ready, not what it is. */
 const WITHHELD_BODY: Record<string, string> = {
   homework_graded: 'Your homework has been graded. Open the app to see it.',
 };
+
+/** What a locked phone shows of something only some of the staff may read (`data.private`). */
+const PRIVATE_BODY = 'Open the app to read it.';
+
+export type PushLevel = 'urgent' | 'normal' | 'quiet';
+
+type Delivery = Pick<
+  ExpoPushMessage,
+  'sound' | 'priority' | 'channelId' | 'interruptionLevel'
+>;
+
+/** The app creates these channels under the same names (hooks/usePushNotifications.ts). */
+const DELIVERY: Record<PushLevel, Delivery> = {
+  urgent: {
+    sound: 'default',
+    priority: 'high',
+    channelId: 'community-urgent',
+  },
+  normal: { sound: 'default', priority: 'normal', channelId: 'community' },
+  quiet: {
+    sound: null,
+    priority: 'normal',
+    channelId: 'community-updates',
+    interruptionLevel: 'passive',
+  },
+};
+
+const DEFAULT_DELIVERY: Delivery = {
+  sound: 'default',
+  priority: 'high',
+  channelId: 'default',
+};
+
+const deliveryOf = (doc: StoredNotification): Delivery =>
+  DELIVERY[doc.data?.level as PushLevel] ?? DEFAULT_DELIVERY;
 
 export interface StoredNotification {
   _id: unknown;
@@ -101,7 +148,9 @@ export function pushContentFor(doc: StoredNotification): {
     }
   }
   const event = data.type ?? '';
-  const body = WITHHELD_BODY[event] ?? String(doc.message ?? '');
+  const body = source.private
+    ? PRIVATE_BODY
+    : (WITHHELD_BODY[event] ?? String(doc.message ?? ''));
   return { title: String(doc.title ?? ''), body, data };
 }
 
@@ -126,9 +175,7 @@ export function messagesFor(
         notificationId: String(doc._id),
         message: {
           to: token,
-          sound: 'default',
-          priority: 'high',
-          channelId: 'default',
+          ...deliveryOf(doc),
           ...content,
         },
       });
@@ -166,7 +213,7 @@ async function tokensFor(userIds: string[]): Promise<Map<string, string[]>> {
 
 /** What Expo said about each token, acted on. */
 async function handleTickets(
-  sent: Array<{ token: string; ticket: ExpoPushTicket | undefined }>,
+  sent: Array<{ token: string; ticket: ExpoPushTicket | ExpoPushReceipt | undefined }>,
 ): Promise<void> {
   const dead: string[] = [];
   const noCredentials: string[] = [];
@@ -196,6 +243,43 @@ async function handleTickets(
       );
     }
   });
+}
+
+/** Expo asks for a wait of about 15 minutes before a receipt is read. */
+const RECEIPT_DELAY_MS = 20 * 60 * 1000;
+const RECEIPTS_AT_ONCE = 300;
+
+/** Read what the phones' own services answered, and drop the tokens they no longer know. Never throws. */
+export async function checkReceipts(
+  sent: Array<{ token: string; ticketId: string }>,
+): Promise<void> {
+  try {
+    for (let i = 0; i < sent.length; i += RECEIPTS_AT_ONCE) {
+      const part = sent.slice(i, i + RECEIPTS_AT_ONCE);
+      const receipts = await expo.getPushNotificationReceiptsAsync(
+        part.map((s) => s.ticketId),
+      );
+      await handleTickets(
+        part.map((s) => ({ token: s.token, ticket: receipts[s.ticketId] })),
+      );
+    }
+  } catch (error) {
+    console.error(
+      '[push] receipts failed:',
+      (error as Error)?.message ?? error,
+    );
+  }
+}
+
+/** Kept in memory only: after a restart a dead token is found by the next push to it. */
+function checkReceiptsLater(
+  sent: Array<{ token: string; ticket: ExpoPushTicket | undefined }>,
+): void {
+  const accepted = sent.flatMap(({ token, ticket }) =>
+    ticket?.status === 'ok' && ticket.id ? [{ token, ticketId: ticket.id }] : [],
+  );
+  if (accepted.length)
+    setTimeout(() => void checkReceipts(accepted), RECEIPT_DELAY_MS).unref();
 }
 
 /**
@@ -252,6 +336,7 @@ export async function pushNotifications(
       }
     }
     await handleTickets(sent);
+    checkReceiptsLater(sent);
     return {
       claimed: ours.length,
       sent: sent.filter((s) => s.ticket?.status === 'ok').length,
