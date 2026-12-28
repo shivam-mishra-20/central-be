@@ -60,11 +60,13 @@ const notFound = () => new ChatRefused(404, 'This conversation is no longer avai
 export const isStaff = (role: string): boolean => role === 'teacher' || role === 'admin';
 
 /**
- * Who may write to whom: anyone in the institute to anyone else in it.
+ * Who may start writing to whom: any student or teacher of the institute to any
+ * other. Nobody starts a chat with an admin: the office has the Community, and
+ * no page for chats. A chat an admin already has goes on.
  * The one place to change if that is ever narrowed (students to students, say).
  */
-export function mayMessage(_from: ChatRole, _to: ChatRole): boolean {
-  return true;
+export function mayMessage(_from: ChatRole, to: ChatRole): boolean {
+  return to !== 'admin';
 }
 
 /** A student and a member of staff talk in their doubt thread. */
@@ -107,6 +109,9 @@ function personOf(user: Record<string, any>): ChatPerson {
 
 const PERSON_FIELDS = 'name role profileImage classLevel batch';
 
+/** Those of them a chat can be started with (`mayMessage`). */
+const canBeWrittenTo = () => ({ ...peopleFilter(), role: { $in: ['student', 'teacher'] } });
+
 /** Accounts store a class as "11" and as "Class 11". Both are "11" here. */
 export function classLabel(value: string): string {
   return String(value).replace(/^class\s*/i, '').trim();
@@ -126,9 +131,9 @@ export interface PeopleQuery {
 }
 
 export async function listPeople(viewer: ChatViewer, query: PeopleQuery) {
-  const filter: Record<string, unknown> = { ...peopleFilter(), _id: { $ne: viewer.id } };
+  const filter: Record<string, unknown> = { ...canBeWrittenTo(), _id: { $ne: viewer.id } };
   if (query.role === 'student') filter.role = 'student';
-  if (query.role === 'staff') filter.role = { $in: ['teacher', 'admin'] };
+  if (query.role === 'staff') filter.role = 'teacher';
   if (query.q?.trim()) filter.name = { $regex: escapeRegex(query.q.trim().slice(0, 60)), $options: 'i' };
   if (query.classLevel) filter.classLevel = { $in: classForms(classLabel(query.classLevel)) };
   if (query.batch) filter.batch = query.batch;
@@ -163,7 +168,7 @@ async function peopleByIds(ids: string[]): Promise<Map<string, ChatPerson>> {
   return new Map(users.map((u: any) => [String(u._id), personOf(u)]));
 }
 
-/** The people `ids` names who can be put in a chat. Anyone else is dropped. */
+/** The people `ids` names who can be put in a group. Anyone else is dropped. */
 async function reachable(ids: unknown): Promise<ChatPerson[]> {
   if (!Array.isArray(ids)) return [];
   const valid = [...new Set(ids.map(String))].filter((id) => Types.ObjectId.isValid(id));
@@ -171,9 +176,11 @@ async function reachable(ids: unknown): Promise<ChatPerson[]> {
   if (valid.length > MAX_GROUP_MEMBERS) {
     throw new ChatRefused(400, `A group can have up to ${MAX_GROUP_MEMBERS} people.`, 'TOO_MANY_PEOPLE');
   }
-  const users = await User.find({ ...peopleFilter(), _id: { $in: valid } }).select(PERSON_FIELDS).lean();
+  const users = await User.find({ ...canBeWrittenTo(), _id: { $in: valid } }).select(PERSON_FIELDS).lean();
   return users.map(personOf);
 }
+
+const mayNotWrite = () => new ChatRefused(403, 'Messages go to teachers and students. You cannot write to this person.', 'NOT_ALLOWED');
 
 // ── Access ──────────────────────────────────────────────────────────────────
 
@@ -488,24 +495,28 @@ export type DirectTarget = { thread: 'doubt'; doubtId: string | null } | { threa
 
 /** The chat between the viewer and `userId`, made if they have none yet. */
 export async function openDirect(viewer: ChatViewer, userId: unknown): Promise<DirectTarget> {
-  const [person] = await reachable([userId]);
+  const found = Types.ObjectId.isValid(String(userId))
+    ? await User.findOne({ ...peopleFilter(), _id: String(userId) }).select(PERSON_FIELDS).lean()
+    : null;
+  const person = found ? personOf(found) : null;
   if (!person || person.id === viewer.id) {
     throw new ChatRefused(404, 'That person could not be found.', 'PERSON_NOT_FOUND');
   }
-  if (!mayMessage(viewer.role, person.role)) {
-    throw new ChatRefused(403, 'You cannot message this person.', 'NOT_ALLOWED');
-  }
+  const mayStart = mayMessage(viewer.role, person.role);
   if (usesDoubtThread(viewer.role, person.role)) {
     const pair =
       viewer.role === 'student'
         ? { student: viewer.id, teacher: person.id }
         : { student: person.id, teacher: viewer.id };
     const doubt = await Doubt.findOne({ ...pair, ...tenantScope() }).select('_id').lean();
+    if (!doubt && !mayStart) throw mayNotWrite();
     return { thread: 'doubt', doubtId: doubt ? String(doubt._id) : null };
   }
 
   const directKey = directKeyOf(viewer.id, person.id);
   let conversation = await ChatConversation.findOne({ directKey, ...tenantScope() });
+  // A chat somebody opened and never wrote in is not a conversation yet.
+  if (!mayStart && !conversation?.lastMessageAt) throw mayNotWrite();
   if (!conversation) {
     try {
       conversation = await ChatConversation.create({

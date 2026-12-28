@@ -105,6 +105,7 @@ import {
   type DayView,
 } from '../../services/schedule/scheduleView';
 import {
+  addDays,
   formatDateKey,
   isDateKey,
   istEndOfDay,
@@ -300,23 +301,30 @@ async function withResolvedNames(
   );
 }
 
+/** The next date, today included, on this day of the week (0 is Sunday). */
+function nextDateOn(weekday: number): string {
+  const today = todayKey();
+  return addDays(today, (weekday - weekdayOf(today) + 7) % 7);
+}
+
 async function notifyScheduleAudienceByBatches(
   title: string,
   body: string,
   classLevel: string,
-  batches: string[]
+  batches: string[],
+  dateKey?: string
 ) {
   const targets = Array.from(
     new Set(batches.map((batch) => normalizeBatchName(batch)).filter(Boolean))
   );
 
   if (targets.length === 0) {
-    await sendScheduleNotification(title, body, classLevel);
+    await sendScheduleNotification(title, body, classLevel, undefined, dateKey);
     return;
   }
 
   await Promise.all(
-    targets.map((batch) => sendScheduleNotification(title, body, classLevel, batch))
+    targets.map((batch) => sendScheduleNotification(title, body, classLevel, batch, dateKey))
   );
 }
 
@@ -1752,13 +1760,16 @@ router.post('/', authMiddleware, requireTimetableEditor, invalidateCacheOn(['sch
       const roomText =
         roomNumber === null ? '' : ` in ${roomLabel(roomList, roomNumber)}`;
     const notificationBody = `${schedule.subject} class scheduled every ${dayName} at ${timeLabel}${roomText}`;
-    
+    // A tap opens the first day it is on.
+    const firstDay = scheduleData.dayOfWeek === undefined ? undefined : nextDateOn(Number(scheduleData.dayOfWeek));
+
     // Notify students
     notifyScheduleAudienceByBatches(
       notificationTitle,
       notificationBody,
       schedule.classLevel,
-      getScheduleBatches(schedule)
+      getScheduleBatches(schedule),
+      firstDay
     ).catch(err => console.error('Schedule notification failed:', err));
     
     // Notify everyone teaching it
@@ -1767,7 +1778,8 @@ router.post('/', authMiddleware, requireTimetableEditor, invalidateCacheOn(['sch
           teacher.id,
         `New Class Assigned: ${schedule.subject}`,
         notificationBody,
-        'schedule'
+        'schedule',
+        firstDay
       ).catch(err => console.error('Teacher notification failed:', err));
     }
     

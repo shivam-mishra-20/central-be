@@ -556,11 +556,13 @@ router.post('/', authMiddleware, messageLimiter, async (req: AuthRequest, res: R
 
     // Validate and convert teacher ID
     let validTeacherId = null;
+    let toAdmin = false;
     if (teacherId && teacherId !== 'unassigned' && mongoose.Types.ObjectId.isValid(teacherId)) {
       const User = require('../../models/User').default;
       const teacherExists = await User.findById(teacherId).lean();
       if (teacherExists && (teacherExists.role === 'teacher' || teacherExists.role === 'admin')) {
         validTeacherId = new mongoose.Types.ObjectId(teacherId);
+        toAdmin = teacherExists.role === 'admin';
       }
     }
 
@@ -578,6 +580,11 @@ router.post('/', authMiddleware, messageLimiter, async (req: AuthRequest, res: R
       student: studentId,
       teacher: validTeacherId
     });
+
+    // Nobody starts a chat with an admin (chatService.mayMessage); one they already have goes on.
+    if (toAdmin && !doubt) {
+      return res.status(403).json({ error: 'Please write to one of your teachers.', code: 'NOT_ALLOWED' });
+    }
 
     if (doubt) {
       console.log('[CreateDoubt] Found existing conversation:', doubt._id);

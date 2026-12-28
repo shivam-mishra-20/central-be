@@ -371,6 +371,29 @@ async function main() {
   ).then(() => false, () => true);
   check('any other database error stops it', refused);
 
+  section('Admins are not written to');
+  const stored = () => ['Doubt', 'ChatConversation', 'ChatMember'].map((m) => rowsIn(m).length).join();
+  const untouched = stored();
+  for (const [who, user] of [['a student', aarav], ['a teacher', neha], ['an admin', admin]] as const) {
+    const lists = await Promise.all(['', '?role=staff', '?q=office', '?role=admin'].map((q) => h.call('GET', `${base}/people${q}`, user)));
+    check(`${who} is offered no admin`, lists.every((r) => r.status === 200 && !r.body.people.some((p: any) => p.role === 'admin')), JSON.stringify(lists.map((r) => r.body.people)));
+  }
+  check('the total leaves them out too', (await h.call('GET', `${base}/people?role=staff`, aarav)).body.total === 2);
+  check('and cannot be reached by their id',
+    (await Promise.all([aarav, neha].map((u) => h.call('POST', `${base}/direct`, u, { userId: id(admin) })))).every((r) => r.status === 403 && r.body.code === 'NOT_ALLOWED'));
+  const toOffice = await h.call('POST', '/api/doubts', aarav, { teacherId: id(admin), message: 'Hello office' });
+  check('nor by a new doubt', toOffice.status === 403, JSON.stringify(toOffice.body));
+  check('nor in a group', (await h.call('POST', `${base}/groups`, neha, { name: 'Only the office', memberIds: [id(admin)] })).body.code === 'NO_PEOPLE');
+  check('nothing was left behind by trying', stored() === untouched);
+  const oldDoubt = seed('Doubt', [{ student: aarav._id, teacher: admin._id, subject: 'General', question: 'Fees?', status: 'pending', messages: [], createdAt: new Date(), updatedAt: new Date() }])[0];
+  check('a chat they already have still opens', (await h.call('POST', `${base}/direct`, aarav, { userId: id(admin) })).body.doubtId === String(oldDoubt._id));
+  const directKey = [id(neha), id(admin)].sort().join(':');
+  seed('ChatConversation', [{ kind: 'direct', directKey, createdBy: admin._id, memberCount: 2, lastMessageAt: new Date(), lastMessage: { text: 'Hi', sender: admin._id, senderName: 'Office Admin', at: new Date() }, createdAt: new Date() }]);
+  const staffChat = await h.call('POST', `${base}/direct`, neha, { userId: id(admin) });
+  check('and so does one between staff', staffChat.status === 200 && staffChat.body.thread === 'chat', JSON.stringify(staffChat.body));
+  check('which can go on', (await h.call('POST', `${base}/conversations/${staffChat.body.conversationId}/messages`, neha, { text: 'Thank you' })).status === 201);
+  check('an admin may still write first', (await h.call('POST', `${base}/direct`, admin, { userId: id(vikram) })).status === 200);
+
   await h.close();
   finish();
 }

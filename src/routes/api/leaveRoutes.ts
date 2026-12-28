@@ -5,25 +5,25 @@ import { Router, Request, Response } from 'express';
 import { isValidObjectId } from 'mongoose';
 import Leave from '../../models/Leave';
 import User from '../../models/User';
-import Notification from '../../models/Notification';
 import { authMiddleware } from '../../middlewares/authMiddleware';
-import { sendTeacherNotification } from '../../services/notificationService';
+import { sendStaffNotifications } from '../../services/notificationService';
 import { publishCommunityEvent } from '../../services/community/communityEvents';
+import { dayText } from '../../services/community/communityNotices';
+import { toDateKey } from '../../utils/istDate';
 
 const router = Router();
 
 const ALLOWED_LEAVE_TYPES = ['sick', 'personal', 'emergency', 'vacation', 'half_day', 'other'] as const;
 
-function escapeRegex(input: string): string {
-  return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** "on Mon 16 Dec", or "from Mon 16 Dec to Wed 18 Dec". */
+function leaveDays(leave: { startDate: Date; endDate: Date }): string {
+  const from = toDateKey(leave.startDate);
+  const to = toDateKey(leave.endDate);
+  return from === to ? `on ${dayText(from)}` : `from ${dayText(from)} to ${dayText(to)}`;
 }
 
-function getLeaveTypeLabel(leaveType: string): string {
-  if (leaveType === 'half_day') return 'Half Day';
-  return leaveType
-    .split('_')
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(' ');
+function escapeRegex(input: string): string {
+  return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 // Get all leaves (Admin: all, Teacher: their own)
@@ -194,20 +194,15 @@ router.post('/', authMiddleware, async (req: Request, res: Response) => {
 
     await leave.save();
 
-    // Notify admin about new leave request
-    const admins = await User.find({ role: 'admin', ...requireTenantScope('leaves:notify-admins') });
-    for (const admin of admins) {
-      const notification = new Notification({
-        userId: admin._id,
-        type: 'general',
-        priority: 'medium',
-        title: 'New Leave Request',
-        message: `${user.name} has requested ${getLeaveTypeLabel(leaveType)} leave from ${start.toLocaleDateString()} to ${end.toLocaleDateString()}`,
-        data: { leaveId: leave._id, teacherId: user.id },
-        actionUrl: '/admin/leaves'
-      });
-      await notification.save();
-    }
+    // Tell the admins: in their inbox, on an open app and on their phones. Not what kind of leave it is.
+    const admins = await User.find({ role: 'admin', ...requireTenantScope('leaves:notify-admins') }).select('_id');
+    void sendStaffNotifications(admins.map((admin) => String(admin._id)), {
+      type: 'leave',
+      title: 'New Leave Request',
+      body: `${teacher.name} asked for leave ${leaveDays(leave)}`,
+      data: { type: 'leave_request', role: 'admin', leaveId: String(leave._id), screen: '/(teacher)/more/leave-requests' },
+      actionUrl: '/admin/leaves',
+    });
 
     res.status(201).json(leave);
   } catch (error: any) {
@@ -263,49 +258,24 @@ router.patch('/:leaveId/status', authMiddleware, async (req: Request, res: Respo
         actorId: String(user._id),
       });
 
-    // Find teacher and send notification
-    console.log('[LeaveApproval] Finding teacher with ID:', leave.teacherId);
+    // Tell the teacher, once.
     const teacher = await User.findOne({
       $or: [
         // A Firebase id here is refused by the database as "not an id", after the leave was already saved.
         ...(isValidObjectId(leave.teacherId) ? [{ _id: leave.teacherId }] : []),
         { firebaseUid: leave.teacherId }
       ]
-    });
-
+    }).select('_id');
     if (teacher) {
-      console.log('[LeaveApproval] Teacher found:', {
-        id: teacher._id,
-        name: teacher.name,
-        email: teacher.email,
-        hasPushToken: !!teacher.pushToken,
-        pushToken: teacher.pushToken ? `${teacher.pushToken.substring(0, 20)}...` : 'none'
-      });
-
-      const notification = new Notification({
-        userId: teacher._id,
-        type: 'general',
-        priority: 'high',
-        title: status === 'approved' ? 'Leave Approved' : 'Leave Rejected',
-        message: status === 'approved'
-          ? `Your leave request from ${leave.startDate.toLocaleDateString()} to ${leave.endDate.toLocaleDateString()} has been approved`
-          : `Your leave request has been rejected. ${rejectionReason || ''}`,
-        data: { leaveId: leave._id },
-        actionUrl: '/teacher/leaves'
-      });
-      await notification.save();
-      console.log('[LeaveApproval] In-app notification saved:', notification._id);
-
-      // Send push notification
-      console.log('[LeaveApproval] Sending push notification to teacher...');
-      sendTeacherNotification(
-        leave.teacherId,
-        notification.title,
-        notification.message
-      ).then(() => {
-        console.log('[LeaveApproval] Push notification sent successfully');
-      }).catch(err => {
-        console.error('[LeaveApproval] Push notification failed:', err);
+      const why = typeof rejectionReason === 'string' ? rejectionReason.trim() : '';
+      void sendStaffNotifications([String(teacher._id)], {
+        type: 'leave',
+        title: status === 'approved' ? 'Leave Approved' : 'Leave Not Approved',
+        body: status === 'approved'
+          ? `Your leave ${leaveDays(leave)} is approved`
+          : `Your leave ${leaveDays(leave)} was not approved.${why ? ` ${why}` : ''}`,
+        data: { type: 'leave', role: 'teacher', leaveId: String(leave._id), screen: '/(teacher)/more/leaves' },
+        actionUrl: '/teacher/leaves',
       });
     } else {
       console.error('[LeaveApproval] Teacher not found with ID:', leave.teacherId);

@@ -26,6 +26,17 @@
  * `data.level` picks the sound, the priority and the phone's channel
  * (DELIVERY). A notification without one is sent as all of them always were.
  *
+ * ── What the person switched off ────────────────────────────────────────────
+ * Notification settings in the app (User.settings) keep a push off the phone
+ * (SWITCHES). The notice is in the inbox all the same.
+ *
+ * ── One stack per chat ──────────────────────────────────────────────────────
+ * On the phone the messages of one chat are stacked (`threadId`). No `tag`: on
+ * Android it becomes the notification's own id, and an app that has opened one
+ * takes the next message of that chat for the same tap and does nothing. No
+ * `collapseId`: Firebase keeps only four of those for a phone that is offline,
+ * and drops the rest.
+ *
  * ── When Expo says no ───────────────────────────────────────────────────────
  * DeviceNotRegistered: the token is dead — removed from PushDevice and cleared
  * from User.pushToken. InvalidCredentials: the organization's build has no FCM
@@ -45,7 +56,7 @@ import {
 import mongoose from 'mongoose';
 import Notification from '../models/Notification';
 import PushDevice from '../models/PushDevice';
-import User from '../models/User';
+import User, { type IUser } from '../models/User';
 import { withoutTenantScope } from '../core/tenancy/context';
 
 let expo = new Expo();
@@ -75,6 +86,8 @@ const ROUTING_KEYS = [
   'homeworkId',
   'materialId',
   'leaveId',
+  'leadId',
+  'classRequestId',
   'postId',
   'level',
 ] as const;
@@ -119,9 +132,42 @@ const DEFAULT_DELIVERY: Delivery = {
 const deliveryOf = (doc: StoredNotification): Delivery =>
   DELIVERY[doc.data?.level as PushLevel] ?? DEFAULT_DELIVERY;
 
+type Settings = NonNullable<IUser['settings']>;
+
+/** Which switch a notice falls under, by its event or its kind. Anything else obeys "Push notifications" alone. */
+const SWITCHES: Record<string, keyof Settings> = {
+  exam: 'examReminders',
+  homework: 'examReminders',
+  doubt: 'doubtAlerts',
+  chat_message: 'doubtAlerts',
+  schedule: 'scheduleUpdates',
+  material: 'materialUpdates',
+};
+
+/** Pure: is this person's phone to hear of it? */
+export function wantsPush(
+  doc: Pick<StoredNotification, 'type' | 'data'>,
+  settings?: Settings | null,
+): boolean {
+  if (!settings) return true;
+  if (settings.pushNotifications === false) return false;
+  const one =
+    SWITCHES[String(doc.data?.type)] ?? SWITCHES[String(doc.type)];
+  return !one || settings[one] !== false;
+}
+
+/** What the SDK's type does not name yet: docs.expo.dev, "Message request format". */
+type PushMessage = ExpoPushMessage & { threadId?: string };
+
+const chatOf = (data: Record<string, string>) => {
+  const chat = data.conversationId || data.doubtId;
+  return chat ? { threadId: `chat-${chat}` } : {};
+};
+
 export interface StoredNotification {
   _id: unknown;
   userId: unknown;
+  type?: string;
   title: string;
   message?: string | null;
   data?: Record<string, unknown> | null;
@@ -158,9 +204,9 @@ export function pushContentFor(doc: StoredNotification): {
 export function messagesFor(
   docs: StoredNotification[],
   tokensByUser: Map<string, string[]>,
-): Array<{ message: ExpoPushMessage; token: string; notificationId: string }> {
+): Array<{ message: PushMessage; token: string; notificationId: string }> {
   const out: Array<{
-    message: ExpoPushMessage;
+    message: PushMessage;
     token: string;
     notificationId: string;
   }> = [];
@@ -176,6 +222,7 @@ export function messagesFor(
         message: {
           to: token,
           ...deliveryOf(doc),
+          ...chatOf(content.data),
           ...content,
         },
       });
@@ -184,13 +231,18 @@ export function messagesFor(
   return out;
 }
 
-/** Every token a set of users can be reached on: their installations, plus the legacy single token. */
-async function tokensFor(userIds: string[]): Promise<Map<string, string[]>> {
+interface Reach {
+  /** Every token a person can be reached on: their installations, plus the legacy single token. */
+  tokens: Map<string, string[]>;
+  settings: Map<string, Settings | undefined>;
+}
+
+async function reachOf(userIds: string[]): Promise<Reach> {
   const ids = [...new Set(userIds)].filter((id) =>
     mongoose.isValidObjectId(id),
   );
   const map = new Map<string, string[]>();
-  if (!ids.length) return map;
+  if (!ids.length) return { tokens: map, settings: new Map() };
   const add = (uid: string, token: unknown) => {
     if (typeof token !== 'string' || !token) return;
     const list = map.get(uid) ?? [];
@@ -202,13 +254,16 @@ async function tokensFor(userIds: string[]): Promise<Map<string, string[]>> {
       .select('userId token')
       .lean(),
     User.find({ _id: { $in: ids } })
-      .select('_id pushToken')
+      .select('_id pushToken settings')
       .lean(),
   ]);
   for (const d of devices) add(String(d.userId), d.token);
   for (const u of users)
     add(String(u._id), (u as { pushToken?: string }).pushToken);
-  return map;
+  return {
+    tokens: map,
+    settings: new Map(users.map((u) => [String(u._id), u.settings])),
+  };
 }
 
 /** What Expo said about each token, acted on. */
@@ -311,8 +366,13 @@ export async function pushNotifications(
     const mine = new Set(claimed.map((c) => String(c._id)));
     const ours = docs.filter((d) => mine.has(String(d._id)));
 
-    const tokens = await tokensFor(ours.map((d) => String(d.userId)));
-    const outgoing = messagesFor(ours, tokens);
+    const { tokens, settings } = await reachOf(
+      ours.map((d) => String(d.userId)),
+    );
+    const outgoing = messagesFor(
+      ours.filter((d) => wantsPush(d, settings.get(String(d.userId)))),
+      tokens,
+    );
     if (!outgoing.length) return { claimed: ours.length, sent: 0 };
 
     const sent: Array<{ token: string; ticket: ExpoPushTicket | undefined }> =

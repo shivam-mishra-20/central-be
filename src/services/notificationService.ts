@@ -196,7 +196,7 @@ export async function sendTeacherNotification(
             screen: '/(teacher)/more/schedule',
             ...(dateKey ? { date: dateKey } : {}),
           }
-        : { type: 'leave', role: 'teacher', screen: '/(teacher)/more' },
+        : { type: 'leave', role: 'teacher', screen: '/(teacher)/more/leaves' },
       priority: 'medium' as const,
       read: false,
     }).catch(err => {
@@ -220,12 +220,15 @@ export async function sendTeacherNotification(
 /**
  * Send push notifications to specific students and persist to DB
  * Supports both MongoDB ObjectIds and Firebase document IDs
+ *
+ * `data` can be a function of the student's id, for a notice that opens
+ * something of their own.
  */
 export async function sendStudentNotifications(
   studentIds: string[],
   title: string,
   body: string,
-  data?: any,
+  data?: any | ((studentId: string) => any),
   type?: string
 ) {
   try {
@@ -258,7 +261,7 @@ export async function sendStudentNotifications(
     if (allStudents.length === 0) return;
 
     const notifType = (type || 'general') as any;
-    const normalizedData = normalizeNotificationData(notifType, data);
+    const dataFor = (id: string) => normalizeNotificationData(notifType, typeof data === 'function' ? data(id) : data);
 
     // ── Persist all notifications to MongoDB ─────────────────────────────────
     const createdNotifications = await Notification.insertMany(
@@ -267,7 +270,7 @@ export async function sendStudentNotifications(
         type: notifType,
         title,
         message: body,
-        data: normalizedData,
+        data: dataFor(String(s._id)),
         priority: 'medium',
         read: false,
       }))
@@ -404,7 +407,8 @@ export async function sendChatNotification(
     });
     const created = await Notification.insertMany(
       people.map((p: any) => {
-        const role = p.role === 'student' ? 'student' : 'teacher';
+        // The pages for staff are shared; the role says whose notice it is.
+        const area = p.role === 'student' ? 'student' : 'teacher';
         return {
           userId: p._id,
           type: 'general' as const,
@@ -413,8 +417,8 @@ export async function sendChatNotification(
           data: {
             type: 'chat_message',
             conversationId: notice.conversationId,
-            role,
-            screen: `/(${role})/doubts`,
+            role: p.role === 'student' ? 'student' : p.role === 'admin' ? 'admin' : 'teacher',
+            screen: `/(${area})/doubts`,
           },
           priority: 'medium' as const,
           read: false,

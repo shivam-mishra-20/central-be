@@ -10,7 +10,7 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-require-imports */
 import {
-  bootRoutes, check, finish, realNotifications, realPushDelivery, section, seedRole, seedUser, type Reply, type TestUser,
+  bootRoutes, check, finish, realNotifications, realPushDelivery, section, seedRole, seedUser, sent, type Reply, type TestUser,
 } from './scheduleRouteHarness'; // first
 import mongoose from 'mongoose';
 import { rowsIn, seed } from './memoryModels';
@@ -244,7 +244,7 @@ async function main() {
   User.findOne = findOne;
   check('a teacher filed under a Firebase id is approved without an error', answer.status === 200, j(answer));
   check('several days, and not to that teacher', who(await phones()) === 'Narrow,Neha,Second,Vikram' && updates()[1].body === 'Farid Khan will be on leave from Mon 16 Dec to Wed 18 Dec', j(updates()[1]));
-  check('that teacher is told directly', rowsIn('Notification').some((n) => String(n.userId) === id(farid) && n.title === 'Leave Approved'));
+  check('that teacher is told directly, once', j(sent.filter((s) => s.fn === 'sendStaffNotifications' && j(s.args[0]) === j([id(farid)])).map((s) => (s.args[1] as any).title)) === j(['Leave Approved']), j(sent));
   await decide(leaveOf(neha, id(neha)), 'rejected');
   check('a rejected leave is not posted', (await phones()).length === 0 && updates().length === 2 && !j(await feed(admin)).includes('Exam week'));
   const past = { type: 'leave_approved', leaveId: 'x', teacherId: '', teacherName: 'Neha', startDate: new Date('2026-12-01'), endDate: new Date('2026-12-01'), actorId: '' };

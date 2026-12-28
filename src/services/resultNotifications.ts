@@ -94,7 +94,9 @@ export async function notifyPublishedResults(
       if (!Types.ObjectId.isValid(opts.attemptId)) return { notified: 0 };
       filter._id = new Types.ObjectId(opts.attemptId);
     }
-    const visible = await Attempt.find(filter).select('userId').lean();
+    const visible = await Attempt.find(filter).select('userId submittedAt').sort({ submittedAt: 1 }).lean();
+    // Each student's notice opens their own result; the newest, if they took it twice.
+    const attemptOf = new Map(visible.map((a) => [String(a.userId), String(a._id)]));
     const candidates = newlyEntitled(
       visible.map((a) => a.userId),
       [],
@@ -123,7 +125,7 @@ export async function notifyPublishedResults(
       exam as { _id: unknown; title?: string },
     );
     const { sendStudentNotifications } = await import('./notificationService');
-    await sendStudentNotifications(ours, title, body, data, 'exam');
+    await sendStudentNotifications(ours, title, body, (id: string) => ({ ...data, ...(attemptOf.has(id) ? { attemptId: attemptOf.get(id) } : {}) }), 'exam');
     return { notified: ours.length };
   } catch (error) {
     console.error(
